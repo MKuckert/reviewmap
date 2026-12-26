@@ -35,7 +35,7 @@ inputs:
     default: 'true'
 
   badge:
-    description: On pushes to your default branch, run the launch check on the whole project and keep a live README badge up to date (saved to the reviewmap-badge branch). Needs actions/checkout and "permissions: contents: write". Public repositories only.
+    description: 'On pushes to your default branch, run the launch check on the whole project and keep a live README badge up to date (saved to the reviewmap-badge branch). Needs actions/checkout and "permissions: contents: write". Public repositories only.'
     default: 'false'
 
 outputs:
