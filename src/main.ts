@@ -16,7 +16,8 @@ import { renderSharedShip, renderShipHome, renderShipReport, type ShipDeps } fro
 import { anywhereSection, launchHero } from './ui/home.js';
 import { decodeShared, SHARE_PREFIX } from './core/share.js';
 import { fromEntries, fromFileList, fromGitHub, parseRepo } from './ui/shipLoad.js';
-import { SITE } from './core/summary.js';
+import { raise, SITE } from './core/summary.js';
+import { mergeRequestReport, mergeRequestWords, type EmbeddedReport } from './core/embedded.js';
 import { detectCheats, type CheatReport } from './core/cheat.js';
 import { cheatSample, CHEAT_SAMPLE_TITLE } from './samples/cheat.js';
 import { renderCheatHome, renderCheatReport, type CheatDeps } from './ui/cheat.js';
@@ -26,6 +27,7 @@ import { renderRejectedHome, renderRejectedReport, type RejectedDeps } from './u
 import { CONFIG_FILE, loadConfig, NO_CONFIG, type LoadedConfig } from './core/config.js';
 import { sinceReview } from './core/interdiff.js';
 import { describePanel, scopePanel, splitPanel } from './ui/extras.js';
+import { blockedBanner, checksPanel } from './ui/embedded.js';
 
 // ---------------------------------------------------------------------------- state
 
@@ -33,7 +35,7 @@ let report: Report | undefined;
 let reportDiff = '';
 let sourceLabel = '';
 let selected: string | undefined;
-type View = 'files' | 'checklist' | 'describe' | 'split' | 'scope';
+type View = 'files' | 'checks' | 'checklist' | 'describe' | 'split' | 'scope';
 let view: View = 'files';
 /** What the change was meant to do, for the scope tab. PR links fill it from the title and description. */
 let scopeTask = '';
@@ -55,6 +57,10 @@ let fullDiff = '';
 let fullLabel = '';
 let sinceOnly = false;
 const app = $('#app');
+/** Set in the HTML export (see core/embedded.ts): this page shows one report and nothing else. */
+const embedded = JSON.parse(document.getElementById('reviewmap-data')?.textContent || 'null') as EmbeddedReport | null;
+const embeddedProblems = [...(embedded?.checks?.launch ?? []), ...(embedded?.checks?.breaks ?? [])];
+const words = embedded ? mergeRequestWords : (s: string) => s;
 
 const LEVEL_LABEL: Record<Level, string> = { critical: 'Critical', high: 'Careful', medium: 'Look', low: 'Glance', skip: 'Skip' };
 const CATEGORY_LABEL: Record<Category, string> = {
@@ -125,7 +131,8 @@ function load(text: string, label: string, extra: { config?: LoadedConfig; since
   return true;
 }
 
-function show(r: Report, text: string, label: string) {
+function show(found: Report, text: string, label: string) {
+  const r = embedded ? mergeRequestReport(raise(found, embeddedProblems)) : found;
   report = r;
   reportDiff = text;
   sourceLabel = label;
@@ -414,11 +421,14 @@ function renderReport() {
 
   const copyBtn = h('button', { className: 'btn primary', type: 'button' }, 'Copy checklist');
   copyBtn.addEventListener('click', () => void copy(checklistMarkdown(r), 'Checklist'));
-  const newBtn = h('button', { className: 'btn', type: 'button' }, 'New diff');
-  newBtn.addEventListener('click', () => {
-    report = undefined;
-    location.hash = '#/';
-  });
+  const newBtn = embedded
+    ? embedded.url && h('a', { className: 'btn', href: embedded.url, target: '_blank', rel: 'noopener' }, 'Open merge request')
+    : h('button', { className: 'btn', type: 'button' }, 'New diff');
+  if (newBtn && !embedded)
+    newBtn.addEventListener('click', () => {
+      report = undefined;
+      location.hash = '#/';
+    });
 
   const verdict =
     careful > 0
@@ -455,8 +465,8 @@ function renderReport() {
   const tabs = h(
     'div',
     { className: 'tabs', role: 'tablist' },
-    (['files', 'checklist', 'describe', 'split', 'scope'] as const).map((v) => {
-      const name = { files: 'Files', checklist: `Checklist (${r.checklist.length})`, describe: 'PR description', split: 'Split', scope: 'Scope' }[v];
+    (['files', ...(embedded?.checks ? (['checks'] as const) : []), 'checklist', 'describe', 'split', 'scope'] as const).map((v) => {
+      const name = { files: 'Files', checks: `Launch check (${embeddedProblems.length})`, checklist: `Checklist (${r.checklist.length})`, describe: words('PR description'), split: 'Split', scope: 'Scope' }[v];
       const t = h('button', { type: 'button', role: 'tab', className: view === v ? 'on' : '', 'aria-selected': String(view === v) }, name);
       t.addEventListener('click', () => {
         view = v;
@@ -476,6 +486,7 @@ function renderReport() {
         h('div', { className: 'summary-main' }, levelChip(r.level), h('div', {}, h('h1', { className: 'verdict' }, verdict), h('p', { className: 'muted small mono' }, `${sourceLabel} · ${r.totals.files} file${r.totals.files === 1 ? "" : "s"} · +${r.totals.additions} −${r.totals.deletions} · about ${r.minutes} min to review${skipped.length ? ` · ${skipped.length} skipped (${r.totals.skippedLines} lines)` : ''}`))),
         h('div', { className: 'summary-actions' }, copyBtn, newBtn),
       ),
+      embedded && blockedBanner(embedded.blocked),
       sinceBanner(),
       cheatBanner(),
       r.prFindings.length ? h('ul', { className: 'pr-flags' }, r.prFindings.map((f) => h('li', {}, sevChip(f.severity), h('b', {}, f.title), h('span', { className: 'muted' }, ` ${f.why}`)))) : null,
@@ -528,7 +539,7 @@ function cheatBanner(): HTMLElement | null {
   );
   a.addEventListener('click', (e) => {
     e.preventDefault();
-    checkCheat(reportDiff, sourceLabel);
+    checkCheat(reportDiff, sourceLabel, undefined, reportConfig);
   });
   return a;
 }
@@ -609,6 +620,8 @@ function filePanel(r: Report): HTMLElement {
 
 function panelFor(r: Report): HTMLElement {
   switch (view) {
+    case 'checks':
+      return checksPanel(embedded!.checks!, copy, (path) => (r.files.some((f) => f.file.path === path) ? () => select(path) : undefined));
     case 'checklist':
       return checklistPanel(r);
     case 'describe':
@@ -631,7 +644,7 @@ function checklistPanel(r: Report): HTMLElement {
   return h(
     'section',
     { className: 'file-panel checklist' },
-    h('header', { className: 'fp-head' }, h('p', { className: 'muted small' }, 'Things to verify before approving. Paste it into the PR so the author can tick them off too.'), copyBtn),
+    h('header', { className: 'fp-head' }, h('p', { className: 'muted small' }, words('Things to verify before approving. Paste it into the PR so the author can tick them off too.')), copyBtn),
     r.checklist.length
       ? h(
           'ul',
@@ -780,12 +793,12 @@ const cheatDeps: CheatDeps = {
   onExample: () => (location.hash = '#/cheat/example'),
 };
 
-function checkCheat(diffText: string, label: string, shareUrl?: string) {
+function checkCheat(diffText: string, label: string, shareUrl?: string, config: LoadedConfig = NO_CONFIG) {
   if (!/^(diff --git|---\s|\+\+\+\s|@@\s)/m.test(diffText)) {
     toast('That doesn’t look like a diff. Paste the output of git diff, or a .patch file.', true);
     return;
   }
-  cheatReport = detectCheats(diffText);
+  cheatReport = detectCheats(diffText, config);
   cheatLabel = label;
   cheatShareUrl = shareUrl;
   toReport('#/cheat/report');
@@ -795,7 +808,7 @@ function checkCheat(diffText: string, label: string, shareUrl?: string) {
 
 function renderCheat() {
   if (!cheatReport) return renderCheatHome(app, cheatDeps);
-  renderCheatReport(app, cheatReport, cheatLabel, { ...cheatDeps, shareUrl: cheatShareUrl, again: () => (location.hash = '#/cheat') });
+  renderCheatReport(app, cheatReport, cheatLabel, { ...cheatDeps, shareUrl: cheatShareUrl, again: () => (location.hash = embedded ? '#/report' : '#/cheat'), ...(embedded ? { againLabel: 'Back to the report' } : {}) });
 }
 
 async function cheatPR(owner: string, repo: string, num: string) {
@@ -867,6 +880,11 @@ async function rejectedCode(loading: Promise<Project>) {
 
 function route() {
   const hash = location.hash;
+  if (embedded) {
+    document.body.classList.toggle('cheat-mode', hash === '#/cheat/report');
+    if (hash === '#/cheat/report' && cheatReport) return renderCheat();
+    return renderReport();
+  }
   document.body.classList.remove('home-mode');
   document.body.classList.toggle('ship-mode', hash.startsWith('#/ship') || hash.startsWith('#/rejected') || hash.startsWith(SHARE_PREFIX));
   document.body.classList.toggle('cheat-mode', hash.startsWith('#/cheat'));
@@ -940,6 +958,7 @@ addEventListener('keydown', (e) => {
 
 // Drop a .diff anywhere. On the home page, anything else is a project for the launch check.
 addEventListener('dragover', (e) => {
+  if (embedded) return;
   e.preventDefault();
   document.body.classList.add('dragging');
 });
@@ -947,6 +966,7 @@ addEventListener('dragleave', (e) => {
   if (!e.relatedTarget) document.body.classList.remove('dragging');
 });
 addEventListener('drop', (e) => {
+  if (embedded) return;
   e.preventDefault();
   document.body.classList.remove('dragging');
   const home = document.body.classList.contains('home-mode');
@@ -963,4 +983,12 @@ addEventListener('drop', (e) => {
   else if (f) void loadFile(f);
 });
 
-route();
+/** The HTML export: show its one report. */
+function openEmbedded(e: EmbeddedReport) {
+  document.body.classList.add('embedded');
+  const ok = load(e.diff, e.label, { config: loadConfig(JSON.stringify(e.config)), since: e.since, task: e.task, branches: e.branches });
+  if (!ok) app.replaceChildren(h('section', { className: 'report wrap' }, h('h1', { className: 'verdict' }, 'This merge request changes no files.')));
+}
+
+if (embedded) openEmbedded(embedded);
+else route();

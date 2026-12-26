@@ -50,3 +50,19 @@ export function minutesText(m: number): string {
 export function atLeast(r: Report, level: Level): boolean {
   return LEVEL_RANK[r.level] >= LEVEL_RANK[level];
 }
+
+/** A problem another check found (launch check, "will it break?") in a changed file. */
+export interface FileProblem {
+  path?: string;
+  line?: number;
+  title: string;
+  severity: Exclude<Level, 'skip'>;
+}
+
+/** For display only: a file with a high problem shouldn't say "Glance" or "safe to skip". */
+export function raise(r: Report, problems: FileProblem[]): Report {
+  const worse = (a: Level, b: Level) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a);
+  const files = r.files.map((f) => ({ ...f, level: problems.filter((p) => p.path === f.file.path).reduce<Level>((l, p) => worse(l, p.severity), f.level) }));
+  files.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level]); // Stable: the order inside a level stays.
+  return { ...r, files, level: files.reduce<Level>((l, f) => worse(l, f.level), r.level) };
+}
