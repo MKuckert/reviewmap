@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import { CONFIG_FILE, loadConfig, type LoadedConfig } from '../core/config.js';
 import { embedReport, mergeRequestWords, type EmbeddedReport } from '../core/embedded.js';
 import type { Project } from '../core/ship/index.js';
-import { LEVEL_LABEL, atLeast, verdict } from '../core/summary.js';
+import { LEVEL_LABEL, atLeast, raise, verdict } from '../core/summary.js';
 import type { Level } from '../core/types.js';
 import { checkedOut } from './checkout.js';
 import { GitLab, type DiffVersion, type GitLabUser, type MergeRequest, type Note } from './gitlab-api.js';
@@ -219,7 +219,9 @@ export async function runGitLab(argv: string[], io: Io): Promise<number> {
     describe: wants('describe'),
     words: mergeRequestWords,
   });
-  const { r, checks, blocked } = report;
+  const { checks, blocked } = report;
+  // The level the comment and the report show: a critical launch check problem makes the change critical.
+  const r = raise(report.r, [...(checks?.launch ?? []), ...(checks?.breaks ?? [])]);
   if (report.checksError) warn(`Skipped the launch check: ${report.checksError}`);
   if (failOn && atLeast(r, failOn)) blocked.push(`the change is rated ${r.level}, and this job fails at ${failOn}`);
 

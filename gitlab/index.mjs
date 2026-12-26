@@ -5665,7 +5665,8 @@ async function runGitLab(argv, io) {
     describe: wants("describe"),
     words: mergeRequestWords
   });
-  const { r, checks, blocked } = report;
+  const { checks, blocked } = report;
+  const r = raise(report.r, [...checks?.launch ?? [], ...checks?.breaks ?? []]);
   if (report.checksError) warn(`Skipped the launch check: ${report.checksError}`);
   if (failOn && atLeast(r, failOn)) blocked.push(`the change is rated ${r.level}, and this job fails at ${failOn}`);
   io.log(`${LEVEL_LABEL[r.level]}: ${verdict(r)}`);

@@ -256,6 +256,17 @@ describe('a GitLab merge request pipeline', () => {
     await expect(run(['--skip', 'everything'])).rejects.toThrow('Can\'t skip "everything"');
   });
 
+  it('fails at the level it shows, launch check problems included', async () => {
+    git(origin, 'branch', '-f', 'plain', base);
+    git(origin, 'checkout', '-q', '-b', 'checkout', base);
+    const sha = write({ 'app/api/checkout/route.ts': 'export async function POST(req) {\n  const b = await req.json();\n  await stripe.paymentIntents.create({ amount: b.amount });\n}\n' }, 'checkout');
+    git(origin, 'checkout', '-q', 'main');
+    const { code, log } = await run(['--fail-on', 'critical'], { CI_COMMIT_SHA: sha, CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'plain' }, checkout(sha));
+    expect(posted()!.body!.body).toContain('**Critical**');
+    expect(log).toContain('Critical: 1 file needs a careful look.');
+    expect(code).toBe(1);
+  });
+
   it('explains a job that runs outside merge request pipelines', async () => {
     await expect(run([], { CI_MERGE_REQUEST_IID: undefined })).rejects.toThrow("isn't a merge request pipeline");
   });
