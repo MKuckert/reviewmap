@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+Watch a single function or class in `.reviewmap.json`, with a note on what to check. Watched code that moves to another
+file is flagged there too. Fewer false alarms: documents that only mention something risky are no longer flagged, and
+the latest launch check fixes. Uses the Review Map 1.20 engine.
+
 ## 0.2.1
 
 Uses the Review Map 1.12 engine: fewer false alarms on database policies that a later migration drops, and the latest

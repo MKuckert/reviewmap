@@ -51,7 +51,7 @@ All under **Review Map** in the command palette:
 | `reviewmap.statusBar` | `true` | Show the level in the status bar |
 | `reviewmap.onlinePackageChecks` | `true` | Launch check looks package names up on npm and PyPI (only names are sent) |
 
-A `.reviewmap.json` in your repo (ignore paths, turn rules off, watch paths, your own rules) is used here too.
+A `.reviewmap.json` in your repo (ignore paths, turn rules off, watch paths or single functions, your own rules) is used here too.
 See the [main README](https://github.com/yuvraj-ships/reviewmap#your-own-settings-reviewmapjson).
 
 ## Privacy
