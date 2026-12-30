@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const DIFF_FLAGS = ['--no-color', '--no-ext-diff', '-M'];
@@ -38,6 +38,8 @@ export interface Changes {
   diff: string;
   /** Human description of what was compared. */
   label: string;
+  /** A changed file's text after the change, when it can be read. */
+  read?: (path: string) => string | undefined | Promise<string | undefined>;
 }
 
 /** New files git doesn't track yet, as "new file" diffs. Agents create lots of these. */
@@ -60,15 +62,34 @@ function untracked(cwd: string): string {
  * Everything this branch changes: commits since it left the base branch, uncommitted edits and
  * new files not yet added to git.
  */
-export function changes(o: ChangesOptions): Changes {
+export function changes(o: ChangesOptions): Changes & { read: (path: string) => string | undefined } {
   if (!tryGit(['rev-parse', '--is-inside-work-tree'], o.cwd)) throw new Error(`Not inside a git repository: ${o.cwd}`);
-  if (o.staged) return { diff: git(['diff', '--cached', ...DIFF_FLAGS], o.cwd), label: 'staged changes' };
+  const root = repoRoot(o.cwd);
+  if (o.staged) {
+    const staged = (path: string) => {
+      try {
+        return git(['show', `:${path}`], root);
+      } catch {
+        return undefined;
+      }
+    };
+    return { diff: git(['diff', '--cached', ...DIFF_FLAGS], o.cwd), label: 'staged changes', read: staged };
+  }
+  const read = (path: string) => {
+    try {
+      // The path comes from a diff: never follow it out of the repository.
+      const file = realpathSync(join(root, path));
+      return relative(realpathSync(root), file).startsWith('..') ? undefined : readFileSync(file, 'utf8');
+    } catch {
+      return undefined;
+    }
+  };
 
   const base = o.base ?? defaultBase(o.cwd);
-  if (!base) return { diff: git(['diff', 'HEAD', ...DIFF_FLAGS], o.cwd) + untracked(o.cwd), label: 'uncommitted changes' };
+  if (!base) return { diff: git(['diff', 'HEAD', ...DIFF_FLAGS], o.cwd) + untracked(o.cwd), label: 'uncommitted changes', read };
   if (!tryGit(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], o.cwd)) throw new Error(`Can't find "${base}". Use a branch, tag or commit that exists here.`);
   const mergeBase = tryGit(['merge-base', 'HEAD', base], o.cwd) ?? base;
-  return { diff: git(['diff', mergeBase, ...DIFF_FLAGS], o.cwd) + untracked(o.cwd), label: `changes since ${base}` };
+  return { diff: git(['diff', mergeBase, ...DIFF_FLAGS], o.cwd) + untracked(o.cwd), label: `changes since ${base}`, read };
 }
 
 const PR_URL = /^https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
@@ -85,7 +106,13 @@ export async function fetchPullRequest(url: string, token = process.env.GITHUB_T
   if (res.status === 406) throw new Error('This pull request is too big for GitHub to send as one diff. Check out the branch and run reviewmap there instead.');
   if (res.status === 403 || res.status === 429) throw new Error('GitHub rate limit hit. Set GITHUB_TOKEN to get a higher limit.');
   if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
-  return { diff: await res.text(), label: `${owner}/${repo}#${num}` };
+  const read = async (path: string) => {
+    const file = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=refs/pull/${num}/head`, {
+      headers: { Accept: 'application/vnd.github.raw+json', 'User-Agent': 'reviewmap', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    }).catch(() => undefined);
+    return file?.ok ? file.text() : undefined;
+  };
+  return { diff: await res.text(), label: `${owner}/${repo}#${num}`, read };
 }
 
 /** A pull request's title and description. */

@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { analyze } from '../core/analyze.js';
 import { CONFIG_FILE, loadConfig, NO_CONFIG, type LoadedConfig } from '../core/config.js';
 import { sinceReview } from '../core/interdiff.js';
+import { findWatched } from '../core/watch.js';
 import type { Level } from '../core/types.js';
 import { atLeast } from '../core/summary.js';
 import { formatJson, formatMarkdown, formatSarif, formatText } from './format.js';
@@ -226,7 +227,8 @@ async function main(argv: string[]): Promise<number> {
     diff = s.diff;
     label = `since your review at ${ref.slice(0, 7)} · ${s.files.length} file${s.files.length === 1 ? '' : 's'} changed, ${s.unchanged.length} unchanged${s.dropped.length ? `, ${s.dropped.length} dropped` : ''}`;
   }
-  const r = analyze(diff, config);
+  // Where the watched functions are comes from the whole change, also when only part of it is shown.
+  const r = analyze(diff, config, await findWatched(input.diff, config, input.read));
   const color = values['no-color'] ? false : values.color ? true : process.stdout.isTTY === true && !process.env.NO_COLOR;
   if (values.since && !r.files.length && format === 'text') {
     process.stdout.write(`Nothing new ${label.replace(/ · .*/, '')}. Everything is as you reviewed it.\n`);
@@ -612,7 +614,8 @@ async function extra(cmd: 'describe' | 'split' | 'scope', argv: string[]): Promi
   else if (file === '-') input = { diff: readStdin(), label: 'stdin' };
   else if (file) input = { diff: readFileSync(file, 'utf8'), label: file };
   else input = changes({ cwd: process.cwd(), base: values.base, staged: values.staged });
-  const r = analyze(input.diff, readConfig(process.cwd()));
+  const config = readConfig(process.cwd());
+  const r = analyze(input.diff, config, await findWatched(input.diff, config, input.read));
   if (!r.files.length) {
     process.stdout.write(`No changes found (${input.label}).\n`);
     return 0;

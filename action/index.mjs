@@ -711,6 +711,210 @@ var RULES = [
 ];
 var SEVERITY_LABEL = { 1: "Glance", 2: "Look", 3: "Careful", 4: "Critical" };
 
+// src/core/functions.ts
+var extOf = (path) => /\.(\w+)$/.exec(path)?.[1]?.toLowerCase() ?? "";
+var JS = /^(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
+var INDENTED = /^(?:pyi?|gd|nim)$/;
+var RUBY = /^(?:rb|rake|ex|exs|cr|lua|jl)$/;
+var HASH_COMMENTS = /^(?:pyi?|gd|nim|rb|rake|ex|exs|cr|jl|sh|bash|php|r|pl|ps1|tf)$/;
+var NO_SLASH_COMMENTS = /^(?:pyi?|gd|nim|rb|rake|ex|exs|cr|jl|sh|bash|lua|sql|r|pl|ps1)$/;
+function maskCode(text, path) {
+  const ext = extOf(path);
+  const js = JS.test(ext);
+  const hash = HASH_COMMENTS.test(ext);
+  const slash = !NO_SLASH_COMMENTS.test(ext);
+  const dashes = ext === "sql" || ext === "lua";
+  const out = text.split("");
+  const blank = (from, to) => {
+    for (let k = from; k < to && k < out.length; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  const templates = [];
+  let i = 0;
+  const template = () => {
+    const from = i;
+    while (i < text.length) {
+      if (text[i] === "\\") i += 2;
+      else if (text[i] === "`") {
+        i++;
+        break;
+      } else if (text[i] === "$" && text[i + 1] === "{") {
+        i += 2;
+        templates.push(0);
+        break;
+      } else i++;
+    }
+    blank(from, i);
+  };
+  while (i < text.length) {
+    const c = text[i];
+    const two = text.slice(i, i + 2);
+    if (slash && two === "//" || hash && c === "#" && !(ext === "php" && text[i + 1] === "[") || dashes && two === "--") {
+      const to = text.indexOf("\n", i);
+      const end = to < 0 ? text.length : to;
+      blank(i, end);
+      i = end;
+    } else if (slash && two === "/*") {
+      const to = text.indexOf("*/", i + 2);
+      const end = to < 0 ? text.length : to + 2;
+      blank(i, end);
+      i = end;
+    } else if ((c === '"' || c === "'") && text.startsWith(c.repeat(3), i) && !js) {
+      const to = text.indexOf(c.repeat(3), i + 3);
+      const end = to < 0 ? text.length : to + 3;
+      blank(i, end);
+      i = end;
+    } else if (c === '"' || c === "'") {
+      if (c === "'" && (ext === "rs" && !/^'(?:\\.[^']*|[^'\\])'/.test(text.slice(i, i + 12)) || /[0-9]/.test(text[i - 1] ?? ""))) {
+        i++;
+        continue;
+      }
+      const from = i++;
+      while (i < text.length && text[i] !== c && text[i] !== "\n") i += text[i] === "\\" ? 2 : 1;
+      if (text[i] === c) i++;
+      blank(from, i);
+    } else if (c === "`" && js) {
+      blank(i, i + 1);
+      i++;
+      template();
+    } else if (c === "`") {
+      const to = text.indexOf("`", i + 1);
+      const end = to < 0 ? i + 1 : to + 1;
+      blank(i, end);
+      i = end;
+    } else if (js && c === "/" && /(?:^|[(,=:[!&|?{};>\n]|\breturn)\s*$/.test(text.slice(Math.max(0, i - 40), i))) {
+      const m = /^\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/\w*/.exec(text.slice(i, i + 2e3));
+      if (m) blank(i, i + m[0].length);
+      i += m ? m[0].length : 1;
+    } else {
+      if (templates.length) {
+        if (c === "{") templates[templates.length - 1]++;
+        else if (c === "}" && templates[templates.length - 1]-- === 0) {
+          templates.pop();
+          blank(i, i + 1);
+          i++;
+          template();
+          continue;
+        }
+      }
+      i++;
+    }
+  }
+  return out.join("");
+}
+var KEYWORD = /(?:^|[\s;{}(])(?:function\s*\*?|def|defp|func|fn|fun|class|interface|struct|enum|trait|type|impl(?:<[^>]*>)?|module|defmodule|object|protocol|extension|record|mod|namespace|sub|union)\s+(?:\([^)]*\)\s*)?(?:[\w$]+(?:\.|::))*$/;
+var SQL = /\b(?:function|procedure|table|view|trigger|policy|type)\s+(?:if\s+not\s+exists\s+)?(?:\w+\.)*$/i;
+var MODIFIERS = String.raw`(?:(?:export|default|declare|public|private|protected|internal|static|readonly|final|override|pub(?:\([^)]*\))?|local|lazy|abstract)\s+)*`;
+var VARIABLE = new RegExp(String.raw`^\s*${MODIFIERS}(?:const|let|var|val|static)\s+(?:mut\s+)?$`);
+var MEMBER = new RegExp(String.raw`^\s*${MODIFIERS}(?:[\w$]+\.)*#?$`);
+var ARROW = /^\??\s*(?::[^=\n]+)?[:=]\s*(?:async\s*)?(?:function\b|(?:<[^>\n]*>)?\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*(?::[^=]+)?=>|[\w$]+\s*=>)/;
+var NOT_A_TYPE = /\b(?:return|await|new|throw|throws|else|case|typeof|in|of|yield|if|while|for|switch|and|or|not|delete|do|go|defer|import|from|raise|assert|echo|print)\b/;
+var HEAD_END = /^\s*(?:\{|:\s*[^\s:]|=>|->|throws\b|const\b|noexcept\b|override\b|final\b|where\b|async\b)/;
+function afterParens(text, from) {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+function defines(code6, at9, name2, ext) {
+  const lineStart = code6.lastIndexOf("\n", at9 - 1) + 1;
+  const before = code6.slice(lineStart, at9);
+  const rest = at9 + name2.length;
+  const after = code6.slice(rest, rest + 1500);
+  if (/^\s*(?:import|from|use|require|#include)\b/.test(before)) return void 0;
+  if (KEYWORD.test(before) || /\bimpl\b.*\bfor\s+$/.test(before) || ext === "sql" && SQL.test(before)) {
+    return /\btype\s+$/.test(before) && /^\s*(?:<[^=]*>)?\s*=/.test(after) ? "value" : "block";
+  }
+  if (VARIABLE.test(before) && /^\s*(?:[:=;]|\?:)/.test(after)) return "value";
+  if (INDENTED.test(ext) || RUBY.test(ext)) return /^\s*$/.test(before) && /^\s*(?::[^=\n]+)?=(?!=)/.test(after) ? "value" : void 0;
+  if (MEMBER.test(before) && ARROW.test(after)) return "value";
+  const open = /^\s*(?:<[^()]*>)?\s*\(/.exec(after);
+  if (!open || !/(?:^|[\s*&#]|::)$/.test(before) || !/^[\w$<>[\],.?*&:~#\s]*$/.test(before) || NOT_A_TYPE.test(before)) return void 0;
+  const close = afterParens(code6, rest + open[0].length - 1);
+  return close > 0 && HEAD_END.test(code6.slice(close, close + 200)) ? "block" : void 0;
+}
+var indentOf = (line) => /^[ \t]*/.exec(line)[0].replace(/\t/g, "    ").length;
+function endByBrackets(code6, from, how) {
+  let depth = 0;
+  let value = how === "value";
+  for (let i = from; i < code6.length; i++) {
+    const c = code6[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      depth--;
+      if (depth < 0) return code6.slice(0, i).trimEnd().length;
+      if (depth === 0 && c === "}" && !value && !/^[ \t]*(?:[>[\]|&{)]|,[ \t]*\S)/.test(code6.slice(i + 1, i + 40))) return i + 1;
+    } else if (depth === 0) {
+      if (c === ";" || c === "," && /^[ \t]*(?:\n|$)/.test(code6.slice(i + 1, i + 40)) && value) return i + 1;
+      if (c === "=" && !value && !/[=<>!]/.test(code6[i - 1] ?? "") && !/[=>]/.test(code6[i + 1] ?? "")) value = true;
+      if (c === "\n") {
+        const next = /^\s*(\S)?/.exec(code6.slice(i, i + 400));
+        const gap = /^\n[ \t]*\n/.test(code6.slice(i, i + 80));
+        if (value ? !/[=,(+\-*&|?:<>.]\s*$/.test(code6.slice(Math.max(0, i - 60), i)) && !/[.?:&|+*)=\]}]/.test(next[1] ?? "") : gap && next[1] !== "{") return i;
+      }
+    }
+  }
+  return -1;
+}
+function endLine(raw, masked, code6, at9, line, how, ext) {
+  const indent = indentOf(masked[line]);
+  if (INDENTED.test(ext) && how === "block") {
+    let depth = 0;
+    let head = line;
+    for (; head < masked.length; head++) {
+      for (const c of masked[head]) depth += "([{".includes(c) ? 1 : ")]}".includes(c) ? -1 : 0;
+      if (depth <= 0) break;
+    }
+    let last = Math.min(head, masked.length - 1);
+    for (let i = last + 1; i < masked.length; i++) {
+      if (!raw[i].trim()) continue;
+      if (indentOf(raw[i]) > indent) last = i;
+      else if (masked[i].trim()) break;
+    }
+    return last;
+  }
+  if (RUBY.test(ext) && how === "block") {
+    for (let i = line + 1; i < masked.length; i++) if (indentOf(masked[i]) <= indent && masked[i].trim()) return /^\s*end\b/.test(masked[i]) ? i : line;
+    return masked.length - 1;
+  }
+  const end = endByBrackets(code6, at9, how);
+  if (end >= 0) return code6.slice(0, end).split("\n").length - 1;
+  for (let i = line + 1; i < masked.length; i++) if (masked[i].trim() && indentOf(masked[i]) <= indent) return /^\s*[)\]}]/.test(masked[i]) ? i : i - 1;
+  return masked.length - 1;
+}
+var DECORATOR = /^\s*(?:@[\w.]|#\[|\[\w.*\]\s*$)/;
+var NAME = /^[\w$]+(?:(?:\.|::)[\w$]+)*[?!]?$/;
+function findDefinitions(text, name2, path) {
+  const parts = name2.split(/\.|::/);
+  const last = parts.pop();
+  if (!text.includes(last)) return [];
+  const ext = extOf(path);
+  const code6 = maskCode(text, path);
+  const masked = code6.split("\n");
+  const raw = text.split("\n");
+  const owner = parts.pop();
+  const inside = owner ? findDefinitions(text, [...parts, owner].join("."), path) : [];
+  const out = [];
+  const re = new RegExp(`(?<![\\w$])${last.replace(/[$?!]/g, "\\$&")}(?![\\w$])`, "g");
+  for (let m = re.exec(code6); m; m = re.exec(code6)) {
+    const line = code6.slice(0, m.index).split("\n").length - 1;
+    if (out.some((s) => line + 1 >= s.def && line + 1 <= s.end)) continue;
+    const how = defines(code6, m.index, last, ext);
+    if (!how) continue;
+    if (owner && !inside.some((s) => line + 1 > s.def && line + 1 <= s.end)) {
+      const before = code6.slice(code6.lastIndexOf("\n", m.index - 1) + 1, m.index);
+      if (!new RegExp(`(?<![\\w$])${owner.replace(/\$/g, "\\$")}(?:::|\\.prototype\\.|\\.|(?:\\[[^\\]]*\\])?\\)\\s*)$`).test(before)) continue;
+    }
+    let start = line;
+    while (start > 0 && DECORATOR.test(raw[start - 1])) start--;
+    const plain2 = how === "value" && !ARROW.test(code6.slice(m.index + last.length, m.index + last.length + 1500)) && !/\btype\s+$/.test(code6.slice(0, m.index).slice(-20));
+    out.push({ plain: plain2, start: start + 1, end: Math.max(line, endLine(raw, masked, code6, m.index + last.length, line, how, ext)) + 1, def: line + 1 });
+  }
+  const functions = out.filter((s) => !s.plain);
+  return (functions.length ? functions : out).map(({ start, end, def }) => ({ start, end, def }));
+}
+
 // src/core/config.ts
 var CONFIG_FILE = ".reviewmap.json";
 function globToRegExp(glob) {
@@ -736,7 +940,7 @@ function globToRegExp(glob) {
 var SEV = { low: 1, medium: 2, high: 3, critical: 4 };
 var toSeverity = (s, fallback) => typeof s === "number" ? Math.min(4, Math.max(1, s)) : s && s !== "off" ? SEV[s] ?? fallback : fallback;
 var NO_TEAM = { reviewers: [], checklists: [], block: {} };
-var NO_CONFIG = { raw: {}, ignored: () => false, severity: () => void 0, watch: () => void 0, custom: [], allowed: () => void 0, team: NO_TEAM, errors: [] };
+var NO_CONFIG = { raw: {}, ignored: () => false, severity: () => void 0, watches: [], custom: [], allowed: () => void 0, team: NO_TEAM, errors: [] };
 function loadConfig(text) {
   if (!text?.trim()) return NO_CONFIG;
   const errors = [];
@@ -756,10 +960,19 @@ function loadConfig(text) {
     else if (typeof v === "number" && v >= 1 && v <= 4 || typeof v === "string" && v in SEV) rules.set(id, toSeverity(v, 2));
     else errors.push(`rules.${id} should be "off", "low", "medium", "high" or "critical".`);
   }
-  const watch = [];
-  for (const [glob, level] of Object.entries(raw.watch ?? {})) {
-    if (["low", "medium", "high", "critical"].includes(level)) watch.push([globToRegExp(glob), level]);
-    else errors.push(`watch."${glob}" should be "low", "medium", "high" or "critical".`);
+  const watches = [];
+  for (const [key2, v] of Object.entries(raw.watch ?? {})) {
+    const { level, note } = v && typeof v === "object" ? v : { level: v, note: void 0 };
+    if (!["low", "medium", "high", "critical"].includes(level)) {
+      errors.push(`watch."${key2}" should be "low", "medium", "high" or "critical", or { "level": "high", "note": "what to check" }.`);
+      continue;
+    }
+    if (note !== void 0 && typeof note !== "string") errors.push(`watch."${key2}".note should be text.`);
+    const at9 = key2.lastIndexOf("#");
+    const name2 = at9 >= 0 && NAME.test(key2.slice(at9 + 1)) ? key2.slice(at9 + 1) : void 0;
+    const path = name2 ? key2.slice(0, at9) : key2;
+    const re = globToRegExp(path || "**");
+    watches.push({ key: key2, where: (p) => re.test(p), name: name2, level, note: typeof note === "string" ? note.trim().replace(/\s+/g, " ").slice(0, 300) || void 0 : void 0, exact: !!path && !/[*?]|\/$/.test(path) });
   }
   const custom = [];
   for (const [i, r] of (Array.isArray(raw.custom) ? raw.custom : []).entries()) {
@@ -790,12 +1003,7 @@ function loadConfig(text) {
     team,
     ignored: (p) => ignore.some((g2) => g2.test(p)),
     severity: (rule) => rules.get(rule),
-    watch: (p) => {
-      const rank2 = { low: 1, medium: 2, high: 3, critical: 4 };
-      let best;
-      for (const [g2, l] of watch) if (g2.test(p) && (!best || rank2[l] > rank2[best])) best = l;
-      return best;
-    },
+    watches,
     custom,
     allowed: (f) => allow.find(({ rule, where: where2 }) => rule.check === f.check && (!where2 || !!f.path && where2.test(f.path)) && (!rule.title || f.title.replace(/`/g, "").toLowerCase().includes(rule.title.replace(/`/g, "").toLowerCase())))?.rule.reason,
     errors
@@ -846,6 +1054,218 @@ function loadTeam(t, errors) {
     else block[k] = v;
   }
   return { reviewers, checklists, block };
+}
+
+// src/core/watch.ts
+var SEVERITY = { low: 1, medium: 2, high: 3, critical: 4 };
+var MAX_READ = 60;
+var matches = (w, f) => w.where(f.path) || f.status === "renamed" && w.where(f.oldPath);
+var functionRules = (f, config2) => config2.ignored(f.path) || f.binary ? [] : config2.watches.filter((w) => w.name && matches(w, f));
+function filesToRead(files, config2) {
+  if (!config2.watches.some((w) => w.name)) return [];
+  return files.filter((f) => f.status !== "deleted" && f.status !== "added" && functionRules(f, config2).length).map((f) => f.path).slice(0, MAX_READ);
+}
+function undo(f, after) {
+  const lines = after.replace(/\r\n?/g, "\n").split("\n");
+  for (const h of [...f.hunks].reverse()) {
+    const now = h.lines.filter((l) => l.type !== "del");
+    const at9 = now.length ? h.newStart - 1 : h.newStart;
+    if (now.some((l, i) => lines[at9 + i] !== l.text.replace(/\r$/, ""))) return void 0;
+    lines.splice(at9, now.length, ...h.lines.filter((l) => l.type !== "add").map((l) => l.text));
+  }
+  return lines.join("\n");
+}
+var numberOn = (l, side) => side === "new" ? l.newNo : l.oldNo;
+var indentOf2 = (s) => /^\s*/.exec(s)[0].length;
+function findInHunks(f, name2, side) {
+  const out = [];
+  for (const h of f.hunks) {
+    const lines = h.lines.filter((l) => l.type === "ctx" || l.type === (side === "new" ? "add" : "del"));
+    if (!lines.length) continue;
+    const first = numberOn(lines[0], side);
+    const spans = findDefinitions(lines.map((l) => l.text).join("\n"), name2, f.path);
+    for (const s of spans) out.push({ start: first + s.start - 1, end: first + s.end - 1, def: first + s.def - 1 });
+    if (h.section && !name2.includes(".") && findDefinitions(`${h.section}
+`, name2, f.path).length) {
+      let end = lines.findIndex((l) => l.text.trim() && indentOf2(l.text) === 0);
+      if (end < 0) end = lines.length - 1;
+      else if (!/^[)\]}]|^end\b/.test(lines[end].text)) end--;
+      if (end >= 0) out.push({ start: first, end: first + end });
+    }
+  }
+  return out;
+}
+var changedOn = (f, side) => f.hunks.flatMap((h) => h.lines.filter((l) => l.type === (side === "new" ? "add" : "del")));
+var within = (l, side, s) => numberOn(l, side) >= s.start && numberOn(l, side) <= s.end;
+var plain = (s) => s.trim().replace(/\s+/g, " ").replace(/^export (?:default )?/, "");
+var telling = (s) => s.length >= 8 && /[a-z]/i.test(s) && !/^(?:import|from|use|using|package|#include|require)\b/.test(s) && !/^(?:\/\/|\/\*|\*|#)/.test(s);
+var tellingLines = (lines) => lines.map((line) => ({ line, text: plain(line.text) })).filter((x) => telling(x.text));
+function movedBlocks(removed2, added2) {
+  const old = tellingLines(removed2);
+  const where2 = /* @__PURE__ */ new Map();
+  old.forEach((x, i) => where2.set(x.text, [...where2.get(x.text) ?? [], i]));
+  const out = [];
+  let run2;
+  const close = () => {
+    if (run2 && run2.same >= 3 && run2.chars >= 40 && run2.same >= run2.edits) out.push({ start: run2.first.newNo, end: run2.last.newNo, same: run2.same });
+    run2 = void 0;
+  };
+  for (const { line, text } of tellingLines(added2)) {
+    const spots = where2.get(text) ?? [];
+    const next = run2 && spots.find((p) => p > run2.at && p <= run2.at + 8);
+    if (run2 && next !== void 0) {
+      run2.at = next;
+      run2.last = line;
+      run2.same++;
+      run2.chars += text.length;
+      run2.edits += run2.pending;
+      run2.pending = 0;
+      continue;
+    }
+    if (run2 && run2.pending < 3 && !(spots.length && run2.same < 3)) {
+      run2.pending++;
+      continue;
+    }
+    close();
+    if (spots.length) run2 = { first: line, last: line, at: spots[0], same: 1, edits: 0, pending: 0, chars: text.length };
+  }
+  close();
+  return out;
+}
+function locateWatched(files, config2, read = () => void 0) {
+  const spans = [];
+  const missing = [];
+  if (!config2.watches.length) return { spans, missing };
+  const usable = files.filter((f) => !f.binary && !config2.ignored(f.path));
+  const left = [];
+  for (const f of usable) {
+    for (const w of config2.watches) {
+      if (!w.name && matches(w, f)) left.push({ rule: w, file: f, lines: changedOn(f, "old") });
+    }
+    const rules = functionRules(f, config2);
+    if (!rules.length) continue;
+    const after = f.status === "added" || f.status === "deleted" ? void 0 : read(f.path)?.replace(/\r\n?/g, "\n");
+    const before = after === void 0 ? void 0 : undo(f, after);
+    const whole = before !== void 0 || f.status === "added" || f.status === "deleted";
+    for (const w of rules) {
+      const find = (side) => {
+        const text = side === "new" ? after : before;
+        return before !== void 0 && text !== void 0 ? findDefinitions(text, w.name, f.path) : findInHunks(f, w.name, side);
+      };
+      const now = find("new");
+      const then = find("old");
+      for (const s of now) spans.push({ rule: w.key, path: f.path, side: "new", start: s.start, end: s.end });
+      const removed2 = changedOn(f, "old");
+      for (const s of then) {
+        const span = { rule: w.key, path: f.path, side: "old", start: s.start, end: s.end };
+        if (!now.length && s.def !== void 0 && removed2.some((l) => l.oldNo === s.def)) span.gone = true;
+        spans.push(span);
+        const lines = removed2.filter((l) => within(l, "old", s));
+        if (lines.length) left.push({ rule: w, file: f, lines, span });
+      }
+      if (whole && !now.length && !then.length && w.exact) missing.push({ rule: w.key, path: f.path });
+    }
+  }
+  for (const l of left) {
+    const removed2 = tellingLines(l.lines).length;
+    for (const f of usable) {
+      if (f === l.file || f.status === "deleted") continue;
+      const added2 = changedOn(f, "new");
+      if (!added2.length) continue;
+      const blocks = l.lines.length ? movedBlocks(l.lines, added2) : [];
+      if (l.span?.gone) {
+        const name2 = l.rule.name.split(/\.|::/).pop();
+        for (const s of findInHunks(f, name2, "new")) {
+          if (!added2.some((x) => x.newNo === s.def)) continue;
+          const own = new Set(tellingLines(l.lines).map((x) => x.text));
+          const same = tellingLines(added2.filter((x) => within(x, "new", s))).filter((x) => own.has(x.text)).length;
+          if (!same || same * 3 < removed2) continue;
+          for (let i = blocks.length; i--; ) if (blocks[i].start <= s.end && blocks[i].end >= s.start) blocks.splice(i, 1);
+          blocks.push({ start: s.start, end: s.end, same });
+        }
+      }
+      for (const b of blocks) {
+        const was = l.span ? `${l.rule.name} in ${l.file.oldPath}` : l.file.oldPath;
+        spans.push({ rule: l.rule.key, path: f.path, side: "new", start: b.start, end: b.end, from: was, same: b.same });
+        if (l.span?.gone) l.span.to ??= f.path;
+      }
+    }
+  }
+  return { spans, missing };
+}
+async function findWatched(diff, config2, read) {
+  const files = parseDiff(diff);
+  const texts = /* @__PURE__ */ new Map();
+  const paths = read ? filesToRead(files, config2) : [];
+  for (let i = 0; i < paths.length; i += 6) await Promise.all(paths.slice(i, i + 6).map(async (p) => texts.set(p, await read(p))));
+  return locateWatched(files, config2, (p) => texts.get(p));
+}
+var ASK = "Ask someone who owns this area to review it.";
+function watchFindings(f, config2, watched) {
+  if (!config2.watches.length) return [];
+  const out = [];
+  const add = (w, x) => out.push({
+    rule: x.rule ?? (w.name ? "watched-function" : "watched-path"),
+    category: "config",
+    severity: x.severity ?? SEVERITY[w.level],
+    title: x.title,
+    why: x.why,
+    check: x.check ?? w.note ?? ASK,
+    path: f.path,
+    ...w.note && !x.check ? { note: w.note } : {},
+    ...x.line ? { line: x.line.type === "del" ? x.line.oldNo : x.line.newNo, lineType: x.line.type, excerpt: x.line.text.trim().slice(0, 160) } : {}
+  });
+  const paths = config2.watches.filter((w) => !w.name && matches(w, f)).sort((a2, b) => SEVERITY[b.level] - SEVERITY[a2.level]);
+  for (const w of paths.filter((w2, i) => i === 0 || w2.note)) {
+    const movedOut = !w.where(f.path);
+    add(w, {
+      title: movedOut ? "Moved out of a path your team watches" : "Your team marked this path as sensitive",
+      why: movedOut ? `This file was ${f.oldPath}, which .reviewmap.json watches as ${w.level}. Add its new path there to keep watching it.` : `.reviewmap.json lists this path under "watch" as ${w.level}.`
+    });
+  }
+  const own = watched.spans.filter((s) => s.path === f.path);
+  for (const w of config2.watches) {
+    const spans = own.filter((s) => s.rule === w.key);
+    const hit = (s) => changedOn(f, s.side).find((l) => within(l, s.side, s));
+    if (w.name) {
+      const here = spans.filter((s) => !s.from).map((s) => ({ s, line: hit(s) })).filter((x) => x.line);
+      const gone = here.find((x) => x.s.gone);
+      const first = gone ?? here.find((x) => x.s.side === "new") ?? here[0];
+      if (first) {
+        const to = first.s.to;
+        add(w, {
+          line: first.line,
+          title: gone ? to ? `\`${w.name}\` moved to ${to}` : `\`${w.name}\` was removed or renamed` : `\`${w.name}\` changed, and your team watches it`,
+          why: `.reviewmap.json watches this function as ${w.level}.${gone ? to ? " It\u2019s still watched there in this change." : ' Update the "watch" list if that\u2019s intended.' : ""}`
+        });
+      }
+    }
+    const moved2 = spans.filter((s) => s.from).map((s) => ({ s, line: hit(s) })).filter((x) => x.line);
+    if (!moved2.length || !w.name && paths.some((p) => SEVERITY[p.level] >= SEVERITY[w.level])) continue;
+    for (const from of new Set(moved2.map((x) => x.s.from))) {
+      const parts = moved2.filter((x) => x.s.from === from);
+      const added2 = changedOn(f, "new").filter((l) => telling(plain(l.text)) && parts.some((x) => within(l, "new", x.s))).length;
+      const same = parts.reduce((n, x) => n + x.s.same, 0);
+      const edited = Math.max(0, added2 - same);
+      add(w, {
+        line: parts[0].line,
+        title: `Watched code moved here from ${from}`,
+        why: `.reviewmap.json watches it as ${w.level}. ${edited ? `${edited} of its ${added2} lines changed on the way` : "Its lines are the same as before"}. Add the new place to the "watch" list to keep watching it.`
+      });
+    }
+  }
+  for (const m of watched.missing.filter((x) => x.path === f.path)) {
+    const w = config2.watches.find((x) => x.key === m.rule);
+    if (w)
+      add(w, {
+        rule: "watch-not-found",
+        severity: 1,
+        title: `Can\u2019t find \`${w.name}\` in this file`,
+        why: `.reviewmap.json watches "${w.key}", but ${language(f.path) ? "nothing with that name is defined here" : "it isn\u2019t here"}. It may have been renamed or moved earlier.`,
+        check: `Fix or remove "${w.key}" in .reviewmap.json.`
+      });
+  }
+  return out;
 }
 
 // src/core/analyze.ts
@@ -919,8 +1339,9 @@ function tune(findings, config2) {
   }
   return out;
 }
-function analyze(diffText, config2 = NO_CONFIG) {
+function analyze(diffText, config2 = NO_CONFIG, found) {
   const files = parseDiff(diffText);
+  const watched = found ?? locateWatched(files, config2);
   const reports = files.map((file) => {
     const kind = kindOf(file);
     const ctx = { path: file.path, kind, language: language(file.path) };
@@ -1013,21 +1434,10 @@ function analyze(diffText, config2 = NO_CONFIG) {
   for (const r of reports) {
     if (r.noise === "ignored") continue;
     r.findings = tune(r.findings, config2);
-    const watched = config2.watch(r.file.path);
-    if (watched) {
-      const sev = { low: 1, medium: 2, high: 3, critical: 4 }[watched];
-      r.findings.push({
-        rule: "watched-path",
-        category: "config",
-        severity: sev,
-        title: "Your team marked this path as sensitive",
-        why: `.reviewmap.json lists this path under "watch" as ${watched}.`,
-        check: "Ask someone who owns this area to review it.",
-        path: r.file.path
-      });
-    }
+    const own = watchFindings(r.file, config2, watched);
+    r.findings.push(...own);
     r.findings.sort((a2, b) => b.severity - a2.severity || (a2.line ?? 0) - (b.line ?? 0));
-    Object.assign(r, levelOf(r.findings, watched ? void 0 : r.noise));
+    Object.assign(r, levelOf(r.findings, own.some((f) => f.rule !== "watch-not-found") ? void 0 : r.noise));
   }
   reports.sort((a2, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a2.level] || b.score - a2.score || a2.file.path.localeCompare(b.file.path));
   const prFindings = [];
@@ -1064,9 +1474,10 @@ function analyze(diffText, config2 = NO_CONFIG) {
   const all = [...prFindings, ...reports.flatMap((r) => r.findings)];
   const byRule = /* @__PURE__ */ new Map();
   for (const f of all) {
-    const e = byRule.get(f.rule) ?? { severity: f.severity, category: f.category, check: f.check, paths: /* @__PURE__ */ new Set() };
+    const key2 = f.note ? `${f.rule} ${f.note}` : f.rule;
+    const e = byRule.get(key2) ?? { severity: f.severity, category: f.category, check: f.check, paths: /* @__PURE__ */ new Set() };
     if (f.path) e.paths.add(f.path);
-    byRule.set(f.rule, e);
+    byRule.set(key2, e);
   }
   const checklist = [...byRule.values()].filter((e) => e.severity >= 2).sort((a2, b) => b.severity - a2.severity).map((e) => ({ category: e.category, check: e.check, paths: [...e.paths] }));
   const top = Math.max(0, ...reports.map((r) => LEVEL_RANK[r.level]), ...prFindings.map((f) => f.severity === 4 ? 4 : f.severity === 3 ? 3 : 2));
@@ -1186,7 +1597,7 @@ function formatMarkdown(report, o2 = {}) {
     for (const f of order.slice(0, 15)) {
       const own = problems.filter((p) => p.path === f.file.path).sort((a2, b) => LEVEL_RANK[b.severity] - LEVEL_RANK[a2.severity]);
       const firstLine5 = (own.find((p) => p.line) ?? f.findings.find((x) => x.line && x.lineType !== "del"))?.line;
-      const titles = [...new Set([...own, ...f.findings].map((x) => x.title))];
+      const titles = [...new Set([...own, ...f.findings].map((x) => "note" in x && x.note ? `${x.title} (check: ${x.note})` : x.title))];
       const why = titles.length ? esc(titles.slice(0, 3).join("; ")) + (titles.length > 3 ? ` +${titles.length - 3} more` : "") : "Nothing flagged";
       out.push(`| ${LEVEL_LABEL[f.level]} | ${fileLink(f.file.path, firstLine5, o2)} | ${why} |`);
     }
@@ -1985,14 +2396,14 @@ function importsOf(text) {
 }
 
 // src/node/git.ts
-import { readFileSync, writeFileSync } from "fs";
-import { isAbsolute, join } from "path";
+import { readFileSync, realpathSync, writeFileSync } from "fs";
+import { isAbsolute, join, relative } from "path";
 import { execFileSync } from "child_process";
 
 // src/node/ship.ts
 import { execFileSync as execFileSync2 } from "child_process";
 import { readdirSync, readFileSync as readFileSync2, statSync } from "fs";
-import { basename, join as join2, relative, resolve, sep } from "path";
+import { basename, join as join2, relative as relative2, resolve, sep } from "path";
 import { existsSync, mkdirSync, writeFileSync as writeFileSync2 } from "fs";
 import { dirname } from "path";
 
@@ -2104,7 +2515,7 @@ function ignoresEnv(files) {
 // src/core/ship/extra.ts
 var code = (p) => `\`${p}\``;
 var at = (p, line) => `${code(p)}${line ? ` (line ${line})` : ""}`;
-var JS = /\.(m?[jt]sx?|c[jt]s|vue|svelte|astro)$/;
+var JS2 = /\.(m?[jt]sx?|c[jt]s|vue|svelte|astro)$/;
 function aliasPrefixes(c) {
   const out = [];
   for (const f of c.files) {
@@ -2165,7 +2576,7 @@ var packages = {
       const aliases = aliasPrefixes(c);
       const seen = /* @__PURE__ */ new Set();
       for (const f of c.files) {
-        if (!JS.test(f.path) || f.docs || f.test || /(^|\/)(dist|build|out|public|static|vendor)\//.test(f.path)) continue;
+        if (!JS2.test(f.path) || f.docs || f.test || /(^|\/)(dist|build|out|public|static|vendor)\//.test(f.path)) continue;
         for (const imp of importsOf(f.text)) {
           if (npmDeclared.has(imp.name) || seen.has(imp.name)) continue;
           if (npmDeclared.has(`@types/${imp.name}`) || aliases.some((a2) => a2 && (imp.name === a2 || imp.name.startsWith(a2 + "/")))) continue;
@@ -2261,7 +2672,7 @@ var bills = {
     for (const f of c.files) {
       if (f.test || f.docs) continue;
       const t = f.text;
-      if (JS.test(f.path)) {
+      if (JS2.test(f.path)) {
         for (const m of t.matchAll(/\buseEffect\s*\(/g)) {
           const call = balanced(t, m.index + m[0].length - 1);
           const a2 = args(call);
@@ -3275,8 +3686,8 @@ function parseJsonc(text) {
     return JSON.parse(text);
   } catch {
     try {
-      const plain = text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, s) => s ?? "").replace(/,(\s*[}\]])/g, "$1");
-      return JSON.parse(plain);
+      const plain2 = text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, s) => s ?? "").replace(/,(\s*[}\]])/g, "$1");
+      return JSON.parse(plain2);
     } catch {
       return void 0;
     }
@@ -4411,7 +4822,7 @@ function walk(root) {
     }
     for (const e of entries) {
       const full = join2(dir, e.name);
-      const rel = relative(root, full).split(sep).join("/");
+      const rel = relative2(root, full).split(sep).join("/");
       if (e.isDirectory()) {
         if (wanted(rel + "/x.ts") !== "skip") visit(full);
       } else if (e.isFile()) out.push(rel);
@@ -5080,7 +5491,7 @@ function priceOf(model) {
   return best ? { key: best, price: PRICES[best] } : void 0;
 }
 var lineAt3 = (text, index) => text.slice(0, index).split("\n").length;
-var JS2 = /\.(m?[jt]sx?|c[jt]s|vue|svelte|astro)$/;
+var JS3 = /\.(m?[jt]sx?|c[jt]s|vue|svelte|astro)$/;
 var CODE3 = /\.(m?[jt]sx?|c[jt]s|vue|svelte|astro|py|rb|go|php)$/;
 var KIND_CALL = /\b(images\.generate|images\.edit|embeddings\.create|embed\(|embedMany\(|audio\.transcriptions\.create|audio\.speech\.create|generateImage\(|experimental_generateImage\()/;
 var CALL = new RegExp(`${AI_USE.source}|${KIND_CALL.source}`, "gi");
@@ -5145,7 +5556,7 @@ function findAiCalls(project) {
       if (unit === "minute") notes.push("Priced for one minute of audio.");
       const loop = /\b(for\s*\(|for\s+\w+\s+in\b|while\s*\(|\.map\(|\.forEach\(|Promise\.all(Settled)?\()/.test(before.split("\n").slice(-3).join("\n"));
       if (loop) notes.push("Runs once per item in a list, so one request can mean many calls.");
-      const browser = side === "client" && JS2.test(f.path);
+      const browser = side === "client" && JS3.test(f.path);
       const unlimited = !browser && side !== "client" && !limited;
       out.push({ path: f.path, line, model, modelFrom, priced: found?.key, provider: found?.price.provider, kind, inTokens, outTokens, perCall, loop, browser, unlimited, notes });
     }
@@ -5161,7 +5572,7 @@ function money2(n) {
 }
 
 // src/core/ship/resilience.ts
-var JS3 = /\.(m?[jt]sx?|c[jt]s)$/;
+var JS4 = /\.(m?[jt]sx?|c[jt]s)$/;
 var UI = /\.([jt]sx|vue|svelte|astro)$/;
 var lineAt4 = (text, index) => text.slice(0, index).split("\n").length;
 var at8 = (path, line) => line ? `${path} (line ${line})` : path;
@@ -5251,7 +5662,7 @@ function noTimeout(f, out) {
   );
 }
 function noErrors(f, out) {
-  if (!UI.test(f.path) && !(JS3.test(f.path) && f.side === "client")) return;
+  if (!UI.test(f.path) && !(JS4.test(f.path) && f.side === "client")) return;
   if (f.side === "server") return;
   const m = /\bawait\s+fetch\s*\(/.exec(f.text);
   if (!m) return;
@@ -5328,7 +5739,7 @@ function checkResilience(project) {
   const stack = detectStack(project.files);
   const findings = [];
   for (const pf of project.files) {
-    if (!JS3.test(pf.path) && !UI.test(pf.path)) continue;
+    if (!JS4.test(pf.path) && !UI.test(pf.path)) continue;
     if (!pf.text || isTest(pf.path) || isDocs(pf.path) || /(^|\/)(scripts?|seed|migrations?)\//.test(pf.path)) continue;
     const f = { path: pf.path, text: pf.text, lines: pf.text.split("\n"), side: sideOf(pf.path, pf.text, stack), handler: isHandler(pf.path, pf.text) };
     for (const check of CHECKS2) check(f, findings);
@@ -5468,7 +5879,7 @@ async function getConfig(repo, baseSha, token) {
   for (const e of c.errors) command("warning", e, { file: CONFIG_FILE });
   return c;
 }
-async function sinceLastReview(repo, pr, diff, config2, token) {
+async function sinceLastReview(repo, pr, diff, config2, watched, token) {
   const res = await api(`/repos/${repo}/pulls/${pr.number}/reviews?per_page=100`, token);
   if (!res.ok) return { markdown: "" };
   const reviews = await res.json();
@@ -5483,7 +5894,7 @@ async function sinceLastReview(repo, pr, diff, config2, token) {
 
 Nothing new since \`${since.sha}\`: the changes are as they were reviewed (a rebase or merge doesn\u2019t count).
 ` };
-  const r = analyze(s.diff, config2);
+  const r = analyze(s.diff, config2, watched);
   const out = [`### Since ${who} review (\`${since.sha}\`)`, "", `${s.files.length} file${s.files.length === 1 ? "" : "s"} changed since then, ${s.unchanged.length} unchanged. Start here:`, ""];
   for (const f of r.files.slice(0, 12)) {
     const status = s.files.find((x) => x.path === f.file.path)?.status === "new" ? "new file" : `+${f.file.additions} \u2212${f.file.deletions}`;
@@ -5591,8 +6002,12 @@ async function run() {
   if (failOn !== "none" && !["low", "medium", "high", "critical"].includes(failOn)) throw new Error(`fail-on must be none, low, medium, high or critical (got "${failOn}").`);
   const diff = await getDiff(repo, pr, token);
   const config2 = await getConfig(repo, pr.base.sha, token);
-  const r = analyze(diff, config2);
-  const sinceLast = await sinceLastReview(repo, pr, diff, config2, token).catch(() => ({ markdown: "", since: void 0 }));
+  const watched = await findWatched(diff, config2, async (path) => {
+    const res = await api(`/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${pr.head.sha}`, token, { accept: "application/vnd.github.raw+json" }).catch(() => void 0);
+    return res?.ok ? res.text() : void 0;
+  });
+  const r = analyze(diff, config2, watched);
+  const sinceLast = await sinceLastReview(repo, pr, diff, config2, watched, token).catch(() => ({ markdown: "", since: void 0 }));
   const server3 = process.env.GITHUB_SERVER_URL ?? "https://github.com";
   const isPublic = event.repository?.private === false && server3 === "https://github.com";
   const [owner, name2] = repo.split("/");
@@ -5648,6 +6063,7 @@ ${describeChanges(r, { credit: false })}
       writeMap(mapPath, {
         diff,
         config: config2.raw,
+        watched,
         label: `${repo}#${pr.number}`,
         url: `${server3}/${repo}/pull/${pr.number}`,
         task: prText,

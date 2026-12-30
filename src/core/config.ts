@@ -5,7 +5,7 @@
  * {
  *   "ignore": ["docs/**", "*.snap"],
  *   "rules": { "todo-added": "off", "new-dependency": "high", "placeholder": "off" },
- *   "watch": { "src/billing/**": "critical", "db/**": "high" },
+ *   "watch": { "db/**": "high", "src/billing/refund.ts#refund": { "level": "critical", "note": "Nobody can be refunded twice" } },
  *   "custom": [{ "id": "no-direct-db", "title": "Talks to the database directly", "pattern": "db\\.query\\(", "paths": ["src/routes/**"], "severity": "high" }],
  *   "allow": [{ "check": "money", "path": "app/api/checkout/route.ts", "reason": "Prices are looked up again in priceOf()" }],
  *   "team": {
@@ -15,7 +15,8 @@
  *   }
  * }
  */
-import type { Category, Level, Severity } from './types.js';
+import { NAME } from './functions.js';
+import type { Category, Severity } from './types.js';
 
 export type RuleSetting = 'off' | 'low' | 'medium' | 'high' | 'critical' | 1 | 2 | 3 | 4;
 
@@ -50,6 +51,20 @@ export interface AllowRule {
 
 export type TeamLevel = 'low' | 'medium' | 'high' | 'critical';
 
+/** One entry of "watch", ready to use. */
+export interface WatchRule {
+  /** As written: a path pattern, or `path#function`. */
+  key: string;
+  where: (path: string) => boolean;
+  /** The function, class or `Class.method` to watch. Undefined: the whole file. */
+  name?: string;
+  level: TeamLevel;
+  /** What to check when it changes. */
+  note?: string;
+  /** The path is one file, not a pattern. */
+  exact: boolean;
+}
+
 /** Rules a team agrees on, applied to every pull request by the GitHub Action. */
 export interface TeamRules {
   /** Ask these people (GitHub logins, or org/team) to review when matching files reach a level. */
@@ -63,7 +78,7 @@ export interface TeamRules {
 export interface Config {
   ignore?: string[];
   rules?: Record<string, RuleSetting>;
-  watch?: Record<string, Exclude<Level, 'skip'>>;
+  watch?: Record<string, TeamLevel | { level: TeamLevel; note?: string }>;
   custom?: CustomRule[];
   allow?: AllowRule[];
   team?: TeamRules;
@@ -81,7 +96,7 @@ export interface LoadedConfig {
   ignored: (path: string) => boolean;
   /** undefined: keep the rule as it is. null: the rule is off. */
   severity: (rule: string) => Severity | null | undefined;
-  watch: (path: string) => Exclude<Level, 'skip'> | undefined;
+  watches: WatchRule[];
   custom: { rule: CustomRule; re: RegExp; where: (path: string) => boolean; severity: Severity }[];
   /** The reason a launch check finding was marked as fine, if it was. */
   allowed: (f: { check: string; title: string; path?: string }) => string | undefined;
@@ -118,7 +133,7 @@ const toSeverity = (s: RuleSetting | undefined, fallback: Severity): Severity =>
 
 const NO_TEAM: LoadedTeam = { reviewers: [], checklists: [], block: {} };
 
-export const NO_CONFIG: LoadedConfig = { raw: {}, ignored: () => false, severity: () => undefined, watch: () => undefined, custom: [], allowed: () => undefined, team: NO_TEAM, errors: [] };
+export const NO_CONFIG: LoadedConfig = { raw: {}, ignored: () => false, severity: () => undefined, watches: [], custom: [], allowed: () => undefined, team: NO_TEAM, errors: [] };
 
 /** Parse and check a .reviewmap.json. Problems come back in `errors`; the rest still applies. */
 export function loadConfig(text: string | undefined): LoadedConfig {
@@ -143,10 +158,20 @@ export function loadConfig(text: string | undefined): LoadedConfig {
     else errors.push(`rules.${id} should be "off", "low", "medium", "high" or "critical".`);
   }
 
-  const watch: [RegExp, Exclude<Level, 'skip'>][] = [];
-  for (const [glob, level] of Object.entries(raw.watch ?? {})) {
-    if (['low', 'medium', 'high', 'critical'].includes(level)) watch.push([globToRegExp(glob), level]);
-    else errors.push(`watch."${glob}" should be "low", "medium", "high" or "critical".`);
+  const watches: WatchRule[] = [];
+  for (const [key, v] of Object.entries(raw.watch ?? {})) {
+    const { level, note } = v && typeof v === 'object' ? v : { level: v, note: undefined };
+    if (!['low', 'medium', 'high', 'critical'].includes(level)) {
+      errors.push(`watch."${key}" should be "low", "medium", "high" or "critical", or { "level": "high", "note": "what to check" }.`);
+      continue;
+    }
+    if (note !== undefined && typeof note !== 'string') errors.push(`watch."${key}".note should be text.`);
+    // "src/pay.ts#refund" is one function. A # that isn't followed by a name is part of the path.
+    const at = key.lastIndexOf('#');
+    const name = at >= 0 && NAME.test(key.slice(at + 1)) ? key.slice(at + 1) : undefined;
+    const path = name ? key.slice(0, at) : key;
+    const re = globToRegExp(path || '**');
+    watches.push({ key, where: (p) => re.test(p), name, level, note: typeof note === 'string' ? note.trim().replace(/\s+/g, ' ').slice(0, 300) || undefined : undefined, exact: !!path && !/[*?]|\/$/.test(path) });
   }
 
   const custom: LoadedConfig['custom'] = [];
@@ -181,12 +206,7 @@ export function loadConfig(text: string | undefined): LoadedConfig {
     team,
     ignored: (p) => ignore.some((g) => g.test(p)),
     severity: (rule) => rules.get(rule),
-    watch: (p) => {
-      const rank = { low: 1, medium: 2, high: 3, critical: 4 };
-      let best: Exclude<Level, 'skip'> | undefined;
-      for (const [g, l] of watch) if (g.test(p) && (!best || rank[l] > rank[best])) best = l;
-      return best;
-    },
+    watches,
     custom,
     allowed: (f) =>
       allow.find(({ rule, where }) => rule.check === f.check && (!where || (!!f.path && where.test(f.path))) && (!rule.title || f.title.replace(/`/g, '').toLowerCase().includes(rule.title.replace(/`/g, '').toLowerCase())))?.rule.reason,

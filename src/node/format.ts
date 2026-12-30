@@ -51,6 +51,7 @@ export function formatText(r: Report, o: TextOptions): string {
     for (const x of shown) {
       out.push(`   ${lvl[x.severity === 4 ? 'critical' : x.severity === 3 ? 'high' : x.severity === 2 ? 'medium' : 'low']('●')} ${x.title}${x.line ? dim(`  ${where(x)}`) : ''}`);
       out.push(dim(`     ${x.why}`));
+      if (x.note) out.push(`     → ${x.note}`);
     }
     if (shown.length < f.findings.length) out.push(dim(`   + ${plural(f.findings.length - shown.length, 'more flag')} (use --all)`));
     if (!f.findings.length) out.push(dim('   Nothing flagged. Read it normally.'));
@@ -126,7 +127,7 @@ export function formatMarkdown(report: Report, o: MarkdownOptions = {}): string 
     for (const f of order.slice(0, 15)) {
       const own = problems.filter((p) => p.path === f.file.path).sort((a, b) => LEVEL_RANK[b.severity] - LEVEL_RANK[a.severity]);
       const firstLine = (own.find((p) => p.line) ?? f.findings.find((x) => x.line && x.lineType !== 'del'))?.line;
-      const titles = [...new Set([...own, ...f.findings].map((x) => x.title))];
+      const titles = [...new Set([...own, ...f.findings].map((x) => ('note' in x && x.note ? `${x.title} (check: ${x.note})` : x.title)))];
       const why = titles.length ? esc(titles.slice(0, 3).join('; ')) + (titles.length > 3 ? ` +${titles.length - 3} more` : '') : 'Nothing flagged';
       out.push(`| ${LEVEL_LABEL[f.level]} | ${fileLink(f.file.path, firstLine, o)} | ${why} |`);
     }

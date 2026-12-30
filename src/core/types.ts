@@ -49,6 +49,8 @@ export interface Finding {
   line?: number;
   lineType?: LineType;
   excerpt?: string;
+  /** What your team wrote in .reviewmap.json to check here. */
+  note?: string;
 }
 
 export type FileKind = 'code' | 'test' | 'config' | 'migration' | 'docs' | 'generated' | 'lockfile' | 'asset';

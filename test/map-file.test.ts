@@ -38,7 +38,7 @@ describe('the map template', () => {
 });
 
 /** Runs the built Action on a pull request, against a pretend GitHub API. */
-async function runAction(dir: string, env: Record<string, string>, isPrivate = true) {
+async function runAction(dir: string, env: Record<string, string>, isPrivate = true, repo: { diff?: string; config?: string; files?: Record<string, string> } = {}) {
   const event = join(dir, 'event.json');
   const pull_request = { number: 7, title: 'Add the page', body: 'Adds a page to the app', user: { login: 'dev' }, base: { sha: 'b'.repeat(40), ref: 'main' }, head: { sha: 'c'.repeat(40), ref: 'page' } };
   writeFileSync(event, JSON.stringify({ pull_request, repository: { private: isPrivate, default_branch: 'main' } }));
@@ -49,10 +49,15 @@ async function runAction(dir: string, env: Record<string, string>, isPrivate = t
     req.on('end', () => {
       const url = req.url!;
       const send = (status: number, text: string) => res.writeHead(status).end(text);
-      if (url.includes('/contents/.reviewmap.json')) send(200, '{"watch":{"src/billing/**":"critical"}}');
+      if (url.includes('/contents/.reviewmap.json')) send(200, repo.config ?? '{"watch":{"src/billing/**":"critical"}}');
+      else if (url.includes('/contents/')) {
+        const [, path, ref] = /\/contents\/(.+)\?ref=(\w+)/.exec(url)!;
+        const text = ref === pull_request.head.sha ? repo.files?.[path!] : undefined;
+        send(text === undefined ? 404 : 200, text ?? '');
+      }
       else if (url.includes('/reviews')) send(200, JSON.stringify([{ commit_id: 'a'.repeat(40), state: 'COMMENTED', user: { login: 'ana', type: 'User' } }]));
       else if (url.includes('/compare/')) send(200, oldDiff);
-      else if (url.endsWith('/pulls/7')) send(200, newDiff);
+      else if (url.endsWith('/pulls/7')) send(200, repo.diff ?? newDiff);
       else if (req.method === 'POST' && url.endsWith('/comments')) {
         comment = (JSON.parse(body) as { body: string }).body;
         send(201, '{"id":1}');
@@ -108,6 +113,21 @@ describe('the Action’s map input', () => {
       expect(priv.comment).not.toContain('full map');
       expect(pub.comment).toContain('[Open the full map](https://yuvraj-ships.github.io/reviewmap/#/pr/me/app/7)');
       expect(existsSync(join(dir, 'review-map.html'))).toBe(false);
+    }));
+
+  it('finds a watched method by reading the file, and takes it along in the map', () =>
+    inTemp(async (dir) => {
+      const steps = Array.from({ length: 9 }, (_, i) => `    step(${i});`);
+      const file = ['export class Orders {', '  refund(id: string) {', ...steps, '  }', '}', ''].join('\n').replace('step(5)', 'step(50)');
+      const diff = ['diff --git a/src/orders.ts b/src/orders.ts', '--- a/src/orders.ts', '+++ b/src/orders.ts', '@@ -5,7 +5,7 @@ export class Orders {', '     step(2);', '     step(3);', '     step(4);', '-    step(5);', '+    step(50);', '     step(6);', '     step(7);', '     step(8);', ''].join('\n');
+      const config = '{"watch":{"src/orders.ts#Orders.refund":{"level":"critical","note":"Nobody can be refunded twice"}}}';
+      const out = await runAction(dir, { INPUT_MAP: 'map.html' }, true, { diff, config, files: { 'src/orders.ts': file } });
+      expect(out.comment).toContain('`Orders.refund` changed, and your team watches it (check: Nobody can be refunded twice)');
+      expect(dataIn(readFileSync(join(dir, 'map.html'), 'utf8')).watched!.spans).toContainEqual({ rule: 'src/orders.ts#Orders.refund', path: 'src/orders.ts', side: 'new', start: 2, end: 12 });
+      // Without the file it isn't guessed, and nothing breaks.
+      const unread = await runAction(dir, {}, true, { diff, config });
+      expect(unread.code).toBe(0);
+      expect(unread.comment).not.toContain('Orders.refund');
     }));
 
   it('warns and still comments when the file can’t be written', () =>

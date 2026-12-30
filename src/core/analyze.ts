@@ -3,6 +3,7 @@ import { parseDiff } from './diff.js';
 import { isProse, kindOf, language, whitespaceOnly } from './classify.js';
 import { RULES, type Ctx } from './rules.js';
 import { NO_CONFIG, type LoadedConfig } from './config.js';
+import { locateWatched, watchFindings, type Watched } from './watch.js';
 
 const WEIGHT: Record<Severity, number> = { 1: 1, 2: 4, 3: 10, 4: 25 };
 /** At most this many line findings of one rule per file (the rest would be noise). */
@@ -82,8 +83,10 @@ function tune(findings: Finding[], config: LoadedConfig): Finding[] {
   return out;
 }
 
-export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG): Report {
+/** `found` is where the watched functions are (see watch.ts). Left out, they're looked up in the diff alone. */
+export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG, found?: Watched): Report {
   const files = parseDiff(diffText);
+  const watched = found ?? locateWatched(files, config);
   const reports: FileReport[] = files.map((file) => {
     const kind = kindOf(file);
     const ctx: Ctx = { path: file.path, kind, language: language(file.path) };
@@ -176,20 +179,11 @@ export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG): Rep
   for (const r of reports) {
     if (r.noise === 'ignored') continue;
     r.findings = tune(r.findings, config);
-    // Paths your team marked as sensitive never go below the level you chose.
-    const watched = config.watch(r.file.path);
-    if (watched) {
-      const sev = ({ low: 1, medium: 2, high: 3, critical: 4 } as const)[watched];
-      r.findings.push({
-        rule: 'watched-path', category: 'config', severity: sev,
-        title: 'Your team marked this path as sensitive',
-        why: `.reviewmap.json lists this path under "watch" as ${watched}.`,
-        check: 'Ask someone who owns this area to review it.',
-        path: r.file.path,
-      });
-    }
+    // What your team watches never goes below the level you chose.
+    const own = watchFindings(r.file, config, watched);
+    r.findings.push(...own);
     r.findings.sort((a, b) => b.severity - a.severity || (a.line ?? 0) - (b.line ?? 0));
-    Object.assign(r, levelOf(r.findings, watched ? undefined : r.noise));
+    Object.assign(r, levelOf(r.findings, own.some((f) => f.rule !== 'watch-not-found') ? undefined : r.noise));
   }
   reports.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || b.score - a.score || a.file.path.localeCompare(b.file.path));
 
@@ -223,13 +217,14 @@ export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG): Rep
     Math.round(reviewFiles.reduce((s, r) => s + changed(r) / 8 + (LEVEL_RANK[r.level] >= 3 ? 3 : 0.5), 0)),
   );
 
-  // Checklist: one line per rule, most serious first, with the files it applies to.
+  // Checklist: one line per rule (and per note your team wrote), most serious first, with the files it applies to.
   const all = [...prFindings, ...reports.flatMap((r) => r.findings)];
   const byRule = new Map<string, { severity: Severity; category: Category; check: string; paths: Set<string> }>();
   for (const f of all) {
-    const e = byRule.get(f.rule) ?? { severity: f.severity, category: f.category, check: f.check, paths: new Set<string>() };
+    const key = f.note ? `${f.rule} ${f.note}` : f.rule;
+    const e = byRule.get(key) ?? { severity: f.severity, category: f.category, check: f.check, paths: new Set<string>() };
     if (f.path) e.paths.add(f.path);
-    byRule.set(f.rule, e);
+    byRule.set(key, e);
   }
   const checklist = [...byRule.values()]
     .filter((e) => e.severity >= 2)

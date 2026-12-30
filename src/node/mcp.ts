@@ -16,7 +16,9 @@ import { checkResilience } from '../core/ship/resilience.js';
 import { formatBreakMarkdown } from './resilience.js';
 import { checkReadiness, readyPrompt } from '../core/ship/ready.js';
 import { formatReadyMarkdown } from './ready.js';
+import { parseDiff } from '../core/diff.js';
 import { sinceReview } from '../core/interdiff.js';
+import { locateWatched, type Watched } from '../core/watch.js';
 import { runShip } from '../core/ship/index.js';
 import { collectProject, formatShipForAgent } from './ship.js';
 import { cheatPrompt, detectCheats } from '../core/cheat.js';
@@ -191,8 +193,8 @@ function configAt(dir: string): LoadedConfig {
   return existsSync(file) ? loadConfig(readFileSync(file, 'utf8')) : NO_CONFIG;
 }
 
-function review(diff: string, label: string, config: LoadedConfig = NO_CONFIG) {
-  const r = analyze(diff, config);
+function review(diff: string, label: string, config: LoadedConfig = NO_CONFIG, watched?: Watched) {
+  const r = analyze(diff, config, watched);
   if (!r.files.length) return text(`No changes found (${label}).`);
   return text(`Reviewed ${label}.\n\n` + formatMarkdown(r, { detail: true }));
 }
@@ -208,12 +210,13 @@ function callTool(name: string, args: Record<string, unknown>, cwd: string) {
         });
         const root = typeof args.path === 'string' && args.path ? args.path : cwd;
         const config = configAt(root);
+        const watched = locateWatched(parseDiff(c.diff), config, c.read);
         if (typeof args.since === 'string' && args.since) {
           const s = sinceReview(patchAt(root, args.since, typeof args.base === 'string' && args.base ? args.base : undefined), c.diff);
           if (!s.files.length) return text(`Nothing changed since ${args.since}: the changes are as they were then.`);
-          return review(s.diff, `changes since ${args.since} (${s.files.length} files changed, ${s.unchanged.length} unchanged)`, config);
+          return review(s.diff, `changes since ${args.since} (${s.files.length} files changed, ${s.unchanged.length} unchanged)`, config, watched);
         }
-        return review(c.diff, c.label, config);
+        return review(c.diff, c.label, config, watched);
       }
       case 'review_diff':
         if (typeof args.diff !== 'string') return text('Pass the diff text as "diff".', true);
@@ -250,7 +253,8 @@ Undo these and fix the real problem. If one is truly intended, explain it to the
       case 'plan_split': {
         const root = typeof args.path === 'string' && args.path ? args.path : cwd;
         const c = changes({ cwd: root, base: typeof args.base === 'string' && args.base ? args.base : undefined });
-        const r = analyze(c.diff, configAt(root));
+        const config = configAt(root);
+        const r = analyze(c.diff, config, locateWatched(parseDiff(c.diff), config, c.read));
         if (!r.files.length) return text(`No changes found (${c.label}).`);
         if (name === 'describe_changes') return text(`Title: ${suggestTitle(r)}
 

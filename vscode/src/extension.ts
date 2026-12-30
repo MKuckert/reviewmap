@@ -10,7 +10,9 @@ import { analyze, checklistMarkdown } from '../../src/core/analyze.js';
 import { detectCheats, cheatPrompt, type CheatReport } from '../../src/core/cheat.js';
 import { CONFIG_FILE, loadConfig, NO_CONFIG, type LoadedConfig } from '../../src/core/config.js';
 import { describeChanges, suggestTitle } from '../../src/core/describe.js';
+import { parseDiff } from '../../src/core/diff.js';
 import { sinceReview } from '../../src/core/interdiff.js';
+import { locateWatched, type Watched } from '../../src/core/watch.js';
 import { checkScope, scopePrompt } from '../../src/core/scope.js';
 import { checkRegistries, runShip, allFixesPrompt, type ShipFinding } from '../../src/core/ship/index.js';
 import { planSplit, splitCommands } from '../../src/core/split.js';
@@ -193,20 +195,21 @@ export function activate(ctx: vscode.ExtensionContext): void {
     return b ? { base: b } : {};
   }
 
-  /** Current changes as a diff, honouring the base and "since last review". */
-  function currentDiff(root: string): string {
+  /** Current changes as a diff, honouring the base and "since last review", and where the watched functions are. */
+  function currentDiff(root: string, config: LoadedConfig): { diff: string; watched: Watched } {
     const c = changes({ cwd: root, ...baseSetting() });
     state.label = c.label;
-    if (!state.sinceOnly) return c.diff;
+    const watched = locateWatched(parseDiff(c.diff), config, c.read);
+    if (!state.sinceOnly) return { diff: c.diff, watched };
     const last = lastReviewed(root);
     if (!last) {
       state.sinceOnly = false;
       void vscode.window.showInformationMessage('No review marked on this branch yet. Use “Review Map: Mark as reviewed” after you review.');
-      return c.diff;
+      return { diff: c.diff, watched };
     }
     const s = sinceReview(patchAt(root, last, baseSetting().base), c.diff);
     state.label = `since your review at ${last.slice(0, 7)}`;
-    return s.diff;
+    return { diff: s.diff, watched };
   }
 
   function refresh(): void {
@@ -219,8 +222,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     } else {
       try {
         state.config = readConfig(root);
-        const diff = currentDiff(root);
-        state.report = analyze(diff, state.config);
+        const { diff, watched } = currentDiff(root, state.config);
+        state.report = analyze(diff, state.config, watched);
         state.cheat = detectCheats(diff, state.config);
       } catch (err) {
         state.report = undefined;

@@ -14,6 +14,7 @@ import { detectCheats } from '../core/cheat.js';
 import { formatCheatMarkdown } from './seatbelt.js';
 import { CONFIG_FILE, loadConfig, NO_CONFIG, type LoadedConfig } from '../core/config.js';
 import { sinceReview } from '../core/interdiff.js';
+import { findWatched, type Watched } from '../core/watch.js';
 import { embedReport, type EmbeddedReport } from '../core/embedded.js';
 import { describeChanges } from '../core/describe.js';
 import { planSplit } from '../core/split.js';
@@ -74,7 +75,7 @@ async function getConfig(repo: string, baseSha: string, token: string): Promise<
 }
 
 /** What changed since the latest human review: compare the reviewed patch with the current one. */
-async function sinceLastReview(repo: string, pr: NonNullable<PullEvent['pull_request']>, diff: string, config: LoadedConfig, token: string): Promise<{ markdown: string; since?: EmbeddedReport['since'] }> {
+async function sinceLastReview(repo: string, pr: NonNullable<PullEvent['pull_request']>, diff: string, config: LoadedConfig, watched: Watched, token: string): Promise<{ markdown: string; since?: EmbeddedReport['since'] }> {
   const res = await api(`/repos/${repo}/pulls/${pr.number}/reviews?per_page=100`, token);
   if (!res.ok) return { markdown: '' };
   const reviews = (await res.json()) as { commit_id?: string; state?: string; submitted_at?: string; user?: { login?: string; type?: string } }[];
@@ -86,7 +87,7 @@ async function sinceLastReview(repo: string, pr: NonNullable<PullEvent['pull_req
   const who = last.user?.login ? `${last.user.login}’s` : 'the last';
   const since = { who, sha: last.commit_id.slice(0, 7), diff: s.diff, files: s.files.length, unchanged: s.unchanged.length };
   if (!s.files.length && !s.dropped.length) return { since, markdown: `### Since ${who} review\n\nNothing new since \`${since.sha}\`: the changes are as they were reviewed (a rebase or merge doesn’t count).\n` };
-  const r = analyze(s.diff, config);
+  const r = analyze(s.diff, config, watched);
   const out = [`### Since ${who} review (\`${since.sha}\`)`, '', `${s.files.length} file${s.files.length === 1 ? '' : 's'} changed since then, ${s.unchanged.length} unchanged. Start here:`, ''];
   for (const f of r.files.slice(0, 12)) {
     const status = s.files.find((x) => x.path === f.file.path)?.status === 'new' ? 'new file' : `+${f.file.additions} −${f.file.deletions}`;
@@ -214,8 +215,12 @@ async function run(): Promise<void> {
 
   const diff = await getDiff(repo, pr, token);
   const config = await getConfig(repo, pr.base.sha, token);
-  const r = analyze(diff, config);
-  const sinceLast = await sinceLastReview(repo, pr, diff, config, token).catch(() => ({ markdown: '', since: undefined }));
+  const watched = await findWatched(diff, config, async (path) => {
+    const res = await api(`/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${pr.head.sha}`, token, { accept: 'application/vnd.github.raw+json' }).catch(() => undefined);
+    return res?.ok ? res.text() : undefined;
+  });
+  const r = analyze(diff, config, watched);
+  const sinceLast = await sinceLastReview(repo, pr, diff, config, watched, token).catch(() => ({ markdown: '', since: undefined }));
   const server = process.env.GITHUB_SERVER_URL ?? 'https://github.com';
   const isPublic = event.repository?.private === false && server === 'https://github.com';
   const [owner, name] = repo.split('/');
@@ -268,6 +273,7 @@ async function run(): Promise<void> {
       writeMap(mapPath, {
         diff,
         config: config.raw,
+        watched,
         label: `${repo}#${pr.number}`,
         url: `${server}/${repo}/pull/${pr.number}`,
         task: prText,

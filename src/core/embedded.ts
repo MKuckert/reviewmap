@@ -4,11 +4,14 @@
  */
 import type { Config } from './config.js';
 import type { ShipFinding } from './ship/types.js';
+import type { Watched } from './watch.js';
 
 export interface EmbeddedReport {
   diff: string;
   /** The .reviewmap.json that was used. */
   config: Config;
+  /** Where the watched functions are, found with the files at hand. */
+  watched?: Watched;
   /** What was reviewed, like "owner/app#12". */
   label: string;
   /** Link back to the pull request. */

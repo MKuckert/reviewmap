@@ -580,7 +580,10 @@ Put a `.reviewmap.json` in the root of your repo. Every part is optional.
 {
   "ignore": ["docs/**", "*.snap", "vendor/"],
   "rules": { "todo-added": "off", "new-dependency": "high", "placeholder": "off" },
-  "watch": { "src/billing/**": "critical", "db/migrations/**": "high" },
+  "watch": {
+    "db/migrations/**": "high",
+    "src/billing/refund.ts#refund": { "level": "critical", "note": "Nobody can be refunded twice" }
+  },
   "custom": [
     {
       "id": "no-direct-db",
@@ -602,13 +605,36 @@ Put a `.reviewmap.json` in the root of your repo. Every part is optional.
 | --- | --- |
 | `ignore` | Paths to skip everywhere. Patterns work like `.gitignore`. |
 | `rules` | Turn a check `off`, or set it to `low`, `medium`, `high` or `critical`. Works for review checks, "Did the AI cheat?" and the launch check. |
-| `watch` | Paths your team cares about. Any change there is rated at least this level. |
+| `watch` | Paths, functions and classes your team cares about. Any change there is rated at least this level. See [Watch one function](#watch-one-function). |
 | `custom` | Your own checks: a regular expression tested on each added line (`"on": "del"` for removed lines), optionally only in some `paths`. |
 | `allow` | Launch check problems you've checked and marked as fine: a `check` id, optionally a `path` (pattern) and part of the `title`, and a `reason` (required). |
 | `team` | Reviewers to ask, checklists and block rules for pull requests. See [Team rules](#team-rules). |
 
 Rule ids are in [`src/core/rules.ts`](src/core/rules.ts) and [`src/core/cheat.ts`](src/core/cheat.ts), and every finding shows its id in `--format json`. Mistakes in the file are
 reported as warnings and the rest still applies. The CLI, MCP server, Action and web app all read it.
+
+### Watch one function
+
+Add `#name` to a path in `watch` to follow one function, class or constant instead of the whole file, and a `note` to say what to check when it changes:
+
+```json
+{
+  "watch": {
+    "src/billing/refund.ts#refund": { "level": "critical", "note": "Nobody can be refunded twice" },
+    "app/orders.py#Orders.cancel": "high",
+    "src/**#isAdmin": "critical",
+    "src/billing/**": { "level": "high", "note": "Ask the payments team" }
+  }
+}
+```
+
+- `Orders.cancel` is one method of a class. `src/**#isAdmin` finds the function in any file under `src`.
+- Changes to the rest of the file don't count. A changed decorator or annotation right above the function does.
+- If watched code moves to another file, it's flagged in its new place too, with how much of it changed on the way. Once that's merged, update the path in `watch`.
+- If the name isn't in the file any more, you get a small notice instead of silence.
+
+It works by name in most languages with functions (JavaScript, TypeScript, Python, Go, Java, Kotlin, C#, C and C++, Rust, Ruby, PHP, Swift, SQL), without a full parser, so unusual formatting can be missed.
+With a pasted diff there's no file to read, and a change deep inside a long method can be missed.
 
 ## What it checks
 

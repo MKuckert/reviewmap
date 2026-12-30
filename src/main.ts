@@ -26,6 +26,7 @@ import { rejectionSample } from './samples/rejection.js';
 import { renderRejectedHome, renderRejectedReport, type RejectedDeps } from './ui/rejected.js';
 import { CONFIG_FILE, loadConfig, NO_CONFIG, type LoadedConfig } from './core/config.js';
 import { sinceReview } from './core/interdiff.js';
+import { findWatched, type Watched } from './core/watch.js';
 import { describePanel, scopePanel, splitPanel } from './ui/extras.js';
 import { blockedBanner, checksPanel } from './ui/embedded.js';
 
@@ -44,6 +45,7 @@ const reviewed = new Set<string>();
 const checked = new Set<number>();
 /** The repo's .reviewmap.json (pull request links only). */
 let reportConfig: LoadedConfig = NO_CONFIG;
+let reportWatched: Watched | undefined;
 /** What changed since the last review, when the pull request has one. */
 interface SinceInfo {
   who: string;
@@ -96,6 +98,8 @@ function toast(text: string, warn = false) {
 
 const levelChip = (l: Level) => h('span', { className: `lvl lvl-${l}` }, LEVEL_LABEL[l]);
 const sevChip = (s: Finding['severity']) => h('span', { className: `sev sev-${s}` }, SEVERITY_LABEL[s]);
+/** Titles are Markdown in comments; here the backticks around names would show. */
+const titleText = (f: Finding) => f.title.replace(/`/g, '');
 const dir = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '');
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 const pathEl = (p: string) => h('span', { className: 'path' }, h('span', { className: 'path-dir' }, dir(p)), h('span', { className: 'path-base' }, base(p)));
@@ -111,14 +115,15 @@ async function copy(text: string, what: string) {
 
 // ---------------------------------------------------------------------------- loading
 
-function load(text: string, label: string, extra: { config?: LoadedConfig; since?: SinceInfo; task?: string; branches?: { base?: string; head?: string } } = {}) {
+function load(text: string, label: string, extra: { config?: LoadedConfig; watched?: Watched; since?: SinceInfo; task?: string; branches?: { base?: string; head?: string } } = {}) {
   const config = extra.config ?? NO_CONFIG;
-  const r = analyze(text, config);
+  const r = analyze(text, config, extra.watched);
   if (!r.files.length) {
     toast('That doesn’t look like a diff. Paste the output of git diff, or a .patch file.', true);
     return false;
   }
   reportConfig = config;
+  reportWatched = extra.watched;
   since = extra.since;
   scopeTask = extra.task ?? '';
   prBranches = extra.branches ?? {};
@@ -149,7 +154,7 @@ function toggleSince() {
   if (!since) return;
   sinceOnly = !sinceOnly;
   const d = sinceOnly ? since.diff : fullDiff;
-  show(analyze(d, reportConfig), d, sinceOnly ? `${fullLabel} since ${since.who} review` : fullLabel);
+  show(analyze(d, reportConfig, reportWatched), d, sinceOnly ? `${fullLabel} since ${since.who} review` : fullLabel);
 }
 
 const GH = 'https://api.github.com';
@@ -213,8 +218,13 @@ async function loadPR(url: string, button?: HTMLButtonElement) {
     const diff = await res.text();
     const pr = await ghJSON<{ title?: string; body?: string | null; base: { sha: string; ref?: string }; head: { sha: string; ref?: string } }>(`/repos/${owner}/${repo}/pulls/${num}`);
     const [config, s] = pr ? await Promise.all([repoConfig(owner!, repo!, pr.base.sha), sinceLast(owner!, repo!, num!, pr, diff)]) : [NO_CONFIG, undefined];
+    const watched = await findWatched(diff, config, async (path) => {
+      const file = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${pr!.head.sha}/${path.split('/').map(encodeURIComponent).join('/')}`).catch(() => undefined);
+      return file?.ok ? file.text() : undefined;
+    });
     load(diff, `${owner}/${repo}#${num}`, {
       config,
+      watched,
       since: s,
       task: pr ? `${pr.title ?? ''}\n${(pr.body ?? '').replace(/<!--[\s\S]*?-->/g, '').trim()}`.trim() : '',
       branches: { base: pr?.base.ref, head: pr?.head.ref },
@@ -563,7 +573,7 @@ function filePanel(r: Report): HTMLElement {
             'li',
             {},
             sevChip(fd.severity),
-            h('div', {}, h('p', { className: 'why-title' }, fd.title, fd.line ? h('span', { className: 'mono muted small' }, `  line ${fd.line}`) : null), h('p', { className: 'muted small' }, fd.why), h('p', { className: 'why-check small' }, '→ ', fd.check)),
+            h('div', {}, h('p', { className: 'why-title' }, titleText(fd), fd.line ? h('span', { className: 'mono muted small' }, `  line ${fd.line}`) : null), h('p', { className: 'muted small' }, fd.why), h('p', { className: 'why-check small' }, '→ ', fd.check)),
           );
           if (fd.line !== undefined) {
             li.classList.add('jump');
@@ -599,7 +609,7 @@ function filePanel(r: Report): HTMLElement {
                     { className: `ln ln-${l.type}${top ? ` flag sev-row-${top}` : ''}`, ...(flags ? { id: `L-${key.replace(':', '-')}` } : {}) },
                     h('td', { className: 'no' }, l.oldNo ?? ''),
                     h('td', { className: 'no' }, l.newNo ?? ''),
-                    h('td', { className: 'code' }, h('span', { className: 'sign' }, l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '), l.text, flags ? h('span', { className: 'tags' }, [...new Set(flags.map((x) => x.title))].map((t) => h('span', { className: 'tag' }, t))) : null),
+                    h('td', { className: 'code' }, h('span', { className: 'sign' }, l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '), l.text, flags ? h('span', { className: 'tags' }, [...new Set(flags.map((x) => titleText(x)))].map((t) => h('span', { className: 'tag' }, t))) : null),
                   );
                 }),
               ),
@@ -985,7 +995,7 @@ addEventListener('drop', (e) => {
 /** The HTML export: show its one report. */
 function openEmbedded(e: EmbeddedReport) {
   document.body.classList.add('embedded');
-  const ok = load(e.diff, e.label, { config: loadConfig(JSON.stringify(e.config)), since: e.since, task: e.task, branches: e.branches });
+  const ok = load(e.diff, e.label, { config: loadConfig(JSON.stringify(e.config)), watched: e.watched, since: e.since, task: e.task, branches: e.branches });
   if (!ok) app.replaceChildren(h('section', { className: 'report wrap' }, h('h1', { className: 'verdict' }, 'This pull request changes no files.')));
 }
 
