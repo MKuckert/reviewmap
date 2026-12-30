@@ -117,5 +117,5 @@ describe('MCP server', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30000); // Many git commands, which are slow on Windows.
 });

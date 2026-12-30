@@ -460,6 +460,7 @@ checkout it still works from the diff alone.
 | `comment` | `true` | Post the comment |
 | `annotations` | `true` | Mark risky lines in the diff |
 | `sarif` | | Also write a SARIF file to this path, for `github/codeql-action/upload-sarif` |
+| `map` | | Also write the full map to this path, as one HTML file (see below) |
 | `scope` | `true` | List files that don't look related to the PR title and description |
 | `split` | `true` | Suggest how to split pull requests that are too big to review well |
 | `describe` | `true` | When the PR has no description, include a drafted one in the comment |
@@ -467,6 +468,24 @@ checkout it still works from the diff alone.
 | `token` | `github.token` | |
 
 Outputs: `level`, `minutes`, `files-to-review`, `flags`, `out-of-scope`, `launch-findings`, `blocked`.
+
+**The full map as a file.** Private repositories can't use the web app's map link, and maybe you don't want another website
+involved. Set `map` and upload the file, and the comment links to it in the run's artifacts:
+
+```yaml
+      - uses: yuvraj-ships/reviewmap@v1
+        with:
+          map: review-map.html
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          path: review-map.html
+          archive: false
+```
+
+It's one HTML file with everything inside, and its Content-Security-Policy blocks every connection, so it works offline
+and sends nothing. It contains the pull request's diff, so anyone who can download the run's artifacts can read that.
+`archive: false` lets it open in the browser instead of downloading as a zip.
 
 Pull requests from forks get a read-only token, so there's no comment for those. The report is still in the job summary.
 

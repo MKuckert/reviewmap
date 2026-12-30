@@ -21,6 +21,9 @@ inputs:
   sarif:
     description: Also write a SARIF file to this path, for github/codeql-action/upload-sarif.
     default: ''
+  map:
+    description: Also write the full interactive map to this path, as one HTML file that works offline. Upload it with actions/upload-artifact. Works for private repositories.
+    default: ''
   scope:
     description: List files that don't look related to the pull request's title and description.
     default: 'true'

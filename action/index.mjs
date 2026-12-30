@@ -1,6 +1,7 @@
 // src/node/action.ts
 import { execFileSync as execFileSync5 } from "child_process";
-import { appendFileSync, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "fs";
+import { appendFileSync, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "fs";
+import { basename as basename2, dirname as dirname3, resolve as resolve3 } from "path";
 
 // src/core/diff.ts
 var HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/;
@@ -1137,16 +1138,16 @@ function minutesText(m) {
 function atLeast(r, level) {
   return LEVEL_RANK[r.level] >= LEVEL_RANK[level];
 }
-
-// src/node/format.ts
-var plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-var where = (f) => f.line ? `${f.lineType === "del" ? "removed line " : "L"}${f.line}` : "";
 function raise(r, problems) {
   const worse = (a2, b) => LEVEL_RANK[b] > LEVEL_RANK[a2] ? b : a2;
   const files = r.files.map((f) => ({ ...f, level: problems.filter((p) => p.path === f.file.path).reduce((l, p) => worse(l, p.severity), f.level) }));
   files.sort((a2, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a2.level]);
   return { ...r, files, level: files.reduce((l, f) => worse(l, f.level), r.level) };
 }
+
+// src/node/format.ts
+var plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+var where = (f) => f.line ? `${f.lineType === "del" ? "removed line " : "L"}${f.line}` : "";
 var esc = (s) => s.replace(/\|/g, "\\|").replace(/</g, "&lt;");
 function fileLink(path, line, o2) {
   if (!o2.blobBase) return `\`${path}\``;
@@ -1211,7 +1212,7 @@ function formatMarkdown(report, o2 = {}) {
     }
   }
   if (!o2.detail) {
-    const links = [o2.mapUrl ? `[Open the full map](${o2.mapUrl})` : "", `Made with [Review Map](${SITE}). Rule-based, no AI.`].filter(Boolean);
+    const links = [o2.mapUrl ? `[${o2.mapText ?? "Open the full map"}](${o2.mapUrl})` : "", `Made with [Review Map](${SITE}). Rule-based, no AI.`].filter(Boolean);
     out.push(`<sub>${links.join(" \xB7 ")}</sub>`);
   }
   return out.join("\n").trimEnd() + "\n";
@@ -4540,6 +4541,14 @@ function sinceReview(reviewedDiff, currentDiff) {
   return { diff: formatDiff(kept), files, dropped: [...new Set([...old.values()].map((f) => f.path))], unchanged };
 }
 
+// src/core/embedded.ts
+var slot = (json) => `<script type="application/json" id="reviewmap-data">${json}</script>`;
+var EMPTY_SLOT = slot("null");
+function embedReport(template, data) {
+  if (template.split(EMPTY_SLOT).length !== 2) throw new Error("The report template is damaged: its data slot is missing.");
+  return template.replace(EMPTY_SLOT, () => slot(JSON.stringify(data).replace(/</g, "\\u003c")));
+}
+
 // src/core/areas.ts
 var GENERIC = /* @__PURE__ */ new Set([
   "src",
@@ -5461,27 +5470,33 @@ async function getConfig(repo, baseSha, token) {
 }
 async function sinceLastReview(repo, pr, diff, config2, token) {
   const res = await api(`/repos/${repo}/pulls/${pr.number}/reviews?per_page=100`, token);
-  if (!res.ok) return "";
+  if (!res.ok) return { markdown: "" };
   const reviews = await res.json();
   const last = reviews.filter((r2) => r2.commit_id && r2.state !== "PENDING" && r2.user?.type !== "Bot").pop();
-  if (!last?.commit_id || last.commit_id === pr.head.sha) return "";
+  if (!last?.commit_id || last.commit_id === pr.head.sha) return { markdown: "" };
   const old = await api(`/repos/${repo}/compare/${pr.base.sha}...${last.commit_id}`, token, { accept: "application/vnd.github.v3.diff" });
-  if (!old.ok) return "";
+  if (!old.ok) return { markdown: "" };
   const s = sinceReview(await old.text(), diff);
   const who = last.user?.login ? `${last.user.login}\u2019s` : "the last";
-  if (!s.files.length && !s.dropped.length) return `### Since ${who} review
+  const since = { who, sha: last.commit_id.slice(0, 7), diff: s.diff, files: s.files.length, unchanged: s.unchanged.length };
+  if (!s.files.length && !s.dropped.length) return { since, markdown: `### Since ${who} review
 
-Nothing new since \`${last.commit_id.slice(0, 7)}\`: the changes are as they were reviewed (a rebase or merge doesn\u2019t count).
-`;
+Nothing new since \`${since.sha}\`: the changes are as they were reviewed (a rebase or merge doesn\u2019t count).
+` };
   const r = analyze(s.diff, config2);
-  const out = [`### Since ${who} review (\`${last.commit_id.slice(0, 7)}\`)`, "", `${s.files.length} file${s.files.length === 1 ? "" : "s"} changed since then, ${s.unchanged.length} unchanged. Start here:`, ""];
+  const out = [`### Since ${who} review (\`${since.sha}\`)`, "", `${s.files.length} file${s.files.length === 1 ? "" : "s"} changed since then, ${s.unchanged.length} unchanged. Start here:`, ""];
   for (const f of r.files.slice(0, 12)) {
     const status = s.files.find((x) => x.path === f.file.path)?.status === "new" ? "new file" : `+${f.file.additions} \u2212${f.file.deletions}`;
     out.push(`- **${LEVEL_LABEL[f.level]}** \`${f.file.path}\` (${status})${f.findings[0] ? `: ${f.findings[0].title}` : ""}`);
   }
   if (r.files.length > 12) out.push(`- \u2026and ${r.files.length - 12} more`);
   if (s.dropped.length) out.push("", `No longer in this pull request: ${s.dropped.map((p) => `\`${p}\``).join(", ")}`);
-  return out.join("\n") + "\n";
+  return { since, markdown: out.join("\n") + "\n" };
+}
+function writeMap(path, data) {
+  const file = resolve3(path);
+  mkdirSync3(dirname3(file), { recursive: true });
+  writeFileSync4(file, embedReport(readFileSync4(new URL("./report.html", import.meta.url), "utf8"), data));
 }
 async function getDiff(repo, pr, token) {
   const res = await api(`/repos/${repo}/pulls/${pr.number}`, token, { accept: "application/vnd.github.v3.diff" });
@@ -5577,7 +5592,7 @@ async function run() {
   const diff = await getDiff(repo, pr, token);
   const config2 = await getConfig(repo, pr.base.sha, token);
   const r = analyze(diff, config2);
-  const sincePart = await sinceLastReview(repo, pr, diff, config2, token).catch(() => "");
+  const sinceLast = await sinceLastReview(repo, pr, diff, config2, token).catch(() => ({ markdown: "", since: void 0 }));
   const server3 = process.env.GITHUB_SERVER_URL ?? "https://github.com";
   const isPublic = event.repository?.private === false && server3 === "https://github.com";
   const [owner, name2] = repo.split("/");
@@ -5626,11 +5641,33 @@ ${describeChanges(r, { credit: false })}
   const team = teamPlan(config2.team, r.files.map((f) => ({ path: f.file.path, level: f.level })), pr.user?.login);
   const blocked = blockReasons(config2.team.block, { level: r.level, launch: checks?.launch ?? [], cheat: cheats.findings, breaks: checks?.breaks ?? [] });
   const teamPart = teamMarkdown(team, blocked, existing?.body);
-  const body = sincePart + cheatPart + scopePart + formatMarkdown(r, {
+  const mapPath = input("map");
+  let mapWritten = false;
+  if (mapPath)
+    try {
+      writeMap(mapPath, {
+        diff,
+        config: config2.raw,
+        label: `${repo}#${pr.number}`,
+        url: `${server3}/${repo}/pull/${pr.number}`,
+        task: prText,
+        branches: { base: pr.base.ref, head: pr.head.ref },
+        since: sinceLast.since,
+        blocked,
+        checks: checks && { launch: checks.launch, breaks: checks.breaks }
+      });
+      mapWritten = true;
+      process.stdout.write(`Map written to ${mapPath}.
+`);
+    } catch (err) {
+      command("warning", `Couldn't write the map to ${mapPath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  const mapLink = mapWritten ? { mapUrl: `${server3}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}#artifacts`, mapText: `Full map: ${basename2(mapPath)} in this run's artifacts` } : { mapUrl: isPublic ? `${SITE}#/pr/${owner}/${name2}/${pr.number}` : void 0 };
+  const body = sinceLast.markdown + cheatPart + scopePart + formatMarkdown(r, {
     marker: MARKER,
     blobBase,
     problems: checks && [...checks.launch, ...checks.breaks],
-    mapUrl: isPublic ? `${SITE}#/pr/${owner}/${name2}/${pr.number}` : void 0
+    ...mapLink
   }) + (teamPart ? "\n" + teamPart : "") + checksPart + splitPart + describePart;
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, body.replace(MARKER, "") + "\n");
   process.stdout.write(`${LEVEL_LABEL[r.level]}: ${verdict(r)}

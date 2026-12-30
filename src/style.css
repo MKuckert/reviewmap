@@ -791,6 +791,7 @@ kbd {
   gap: 4px;
   margin: 18px 0 0;
   border-bottom: 1px solid var(--line);
+  overflow-x: auto;
 }
 .tabs button {
   border: 0;
@@ -801,6 +802,8 @@ kbd {
   cursor: pointer;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
+  white-space: nowrap;
+  flex: none;
 }
 .tabs button.on {
   color: var(--text);
@@ -1053,7 +1056,7 @@ body.dragging .drop-hint {
     gap: 36px;
   }
   .layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .queue {
     position: static;
@@ -2034,4 +2037,27 @@ body.dragging.home-mode .drop-zone,
 }
 .reject-add {
   margin-bottom: 28px;
+}
+
+/* ---------------------------------------------------------------- HTML export */
+
+.embedded .nav,
+.embedded .foot p + p {
+  display: none;
+}
+.embedded a.btn {
+  text-decoration: none;
+}
+.blocked-banner {
+  margin: 18px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--critical);
+  border-radius: 8px;
+}
+.checks-list {
+  display: grid;
+  gap: 14px;
+}
+.checks-group {
+  margin: 18px 0 10px;
 }

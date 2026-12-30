@@ -4,7 +4,8 @@
  * Uses only Node built-ins.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 import { analyze } from '../core/analyze.js';
 import type { Level } from '../core/types.js';
 import { LEVEL_LABEL, SITE, atLeast, reviewOrder, verdict } from '../core/summary.js';
@@ -13,6 +14,7 @@ import { detectCheats } from '../core/cheat.js';
 import { formatCheatMarkdown } from './seatbelt.js';
 import { CONFIG_FILE, loadConfig, NO_CONFIG, type LoadedConfig } from '../core/config.js';
 import { sinceReview } from '../core/interdiff.js';
+import { embedReport, type EmbeddedReport } from '../core/embedded.js';
 import { describeChanges } from '../core/describe.js';
 import { planSplit } from '../core/split.js';
 import { checkScope } from '../core/scope.js';
@@ -44,7 +46,7 @@ const setOutput = (name: string, value: string) => {
 };
 
 interface PullEvent {
-  pull_request?: { number: number; title?: string; body?: string | null; user?: { login?: string }; base: { sha: string }; head: { sha: string } };
+  pull_request?: { number: number; title?: string; body?: string | null; user?: { login?: string }; base: { sha: string; ref?: string }; head: { sha: string; ref?: string } };
   repository?: { private?: boolean; default_branch?: string };
 }
 
@@ -72,26 +74,34 @@ async function getConfig(repo: string, baseSha: string, token: string): Promise<
 }
 
 /** What changed since the latest human review: compare the reviewed patch with the current one. */
-async function sinceLastReview(repo: string, pr: NonNullable<PullEvent['pull_request']>, diff: string, config: LoadedConfig, token: string): Promise<string> {
+async function sinceLastReview(repo: string, pr: NonNullable<PullEvent['pull_request']>, diff: string, config: LoadedConfig, token: string): Promise<{ markdown: string; since?: EmbeddedReport['since'] }> {
   const res = await api(`/repos/${repo}/pulls/${pr.number}/reviews?per_page=100`, token);
-  if (!res.ok) return '';
+  if (!res.ok) return { markdown: '' };
   const reviews = (await res.json()) as { commit_id?: string; state?: string; submitted_at?: string; user?: { login?: string; type?: string } }[];
   const last = reviews.filter((r) => r.commit_id && r.state !== 'PENDING' && r.user?.type !== 'Bot').pop();
-  if (!last?.commit_id || last.commit_id === pr.head.sha) return '';
+  if (!last?.commit_id || last.commit_id === pr.head.sha) return { markdown: '' };
   const old = await api(`/repos/${repo}/compare/${pr.base.sha}...${last.commit_id}`, token, { accept: 'application/vnd.github.v3.diff' });
-  if (!old.ok) return '';
+  if (!old.ok) return { markdown: '' };
   const s = sinceReview(await old.text(), diff);
   const who = last.user?.login ? `${last.user.login}’s` : 'the last';
-  if (!s.files.length && !s.dropped.length) return `### Since ${who} review\n\nNothing new since \`${last.commit_id.slice(0, 7)}\`: the changes are as they were reviewed (a rebase or merge doesn’t count).\n`;
+  const since = { who, sha: last.commit_id.slice(0, 7), diff: s.diff, files: s.files.length, unchanged: s.unchanged.length };
+  if (!s.files.length && !s.dropped.length) return { since, markdown: `### Since ${who} review\n\nNothing new since \`${since.sha}\`: the changes are as they were reviewed (a rebase or merge doesn’t count).\n` };
   const r = analyze(s.diff, config);
-  const out = [`### Since ${who} review (\`${last.commit_id.slice(0, 7)}\`)`, '', `${s.files.length} file${s.files.length === 1 ? '' : 's'} changed since then, ${s.unchanged.length} unchanged. Start here:`, ''];
+  const out = [`### Since ${who} review (\`${since.sha}\`)`, '', `${s.files.length} file${s.files.length === 1 ? '' : 's'} changed since then, ${s.unchanged.length} unchanged. Start here:`, ''];
   for (const f of r.files.slice(0, 12)) {
     const status = s.files.find((x) => x.path === f.file.path)?.status === 'new' ? 'new file' : `+${f.file.additions} −${f.file.deletions}`;
     out.push(`- **${LEVEL_LABEL[f.level]}** \`${f.file.path}\` (${status})${f.findings[0] ? `: ${f.findings[0].title}` : ''}`);
   }
   if (r.files.length > 12) out.push(`- …and ${r.files.length - 12} more`);
   if (s.dropped.length) out.push('', `No longer in this pull request: ${s.dropped.map((p) => `\`${p}\``).join(', ')}`);
-  return out.join('\n') + '\n';
+  return { since, markdown: out.join('\n') + '\n' };
+}
+
+/** The full map as one HTML file, for actions/upload-artifact. The template is next to this bundle. */
+function writeMap(path: string, data: EmbeddedReport): void {
+  const file = resolve(path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, embedReport(readFileSync(new URL('./report.html', import.meta.url), 'utf8'), data));
 }
 
 async function getDiff(repo: string, pr: NonNullable<PullEvent['pull_request']>, token: string): Promise<string> {
@@ -205,7 +215,7 @@ async function run(): Promise<void> {
   const diff = await getDiff(repo, pr, token);
   const config = await getConfig(repo, pr.base.sha, token);
   const r = analyze(diff, config);
-  const sincePart = await sinceLastReview(repo, pr, diff, config, token).catch(() => '');
+  const sinceLast = await sinceLastReview(repo, pr, diff, config, token).catch(() => ({ markdown: '', since: undefined }));
   const server = process.env.GITHUB_SERVER_URL ?? 'https://github.com';
   const isPublic = event.repository?.private === false && server === 'https://github.com';
   const [owner, name] = repo.split('/');
@@ -251,11 +261,36 @@ async function run(): Promise<void> {
   const blocked = blockReasons(config.team.block, { level: r.level, launch: checks?.launch ?? [], cheat: cheats.findings, breaks: checks?.breaks ?? [] });
   const teamPart = teamMarkdown(team, blocked, existing?.body);
 
-  const body = sincePart + cheatPart + scopePart + formatMarkdown(r, {
+  const mapPath = input('map');
+  let mapWritten = false;
+  if (mapPath)
+    try {
+      writeMap(mapPath, {
+        diff,
+        config: config.raw,
+        label: `${repo}#${pr.number}`,
+        url: `${server}/${repo}/pull/${pr.number}`,
+        task: prText,
+        branches: { base: pr.base.ref, head: pr.head.ref },
+        since: sinceLast.since,
+        blocked,
+        checks: checks && { launch: checks.launch, breaks: checks.breaks },
+      });
+      mapWritten = true;
+      process.stdout.write(`Map written to ${mapPath}.\n`);
+    } catch (err) {
+      command('warning', `Couldn't write the map to ${mapPath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  // With the map as a file, the comment points at this run instead of the web app.
+  const mapLink = mapWritten
+    ? { mapUrl: `${server}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}#artifacts`, mapText: `Full map: ${basename(mapPath)} in this run's artifacts` }
+    : { mapUrl: isPublic ? `${SITE}#/pr/${owner}/${name}/${pr.number}` : undefined };
+
+  const body = sinceLast.markdown + cheatPart + scopePart + formatMarkdown(r, {
     marker: MARKER,
     blobBase,
     problems: checks && [...checks.launch, ...checks.breaks],
-    mapUrl: isPublic ? `${SITE}#/pr/${owner}/${name}/${pr.number}` : undefined,
+    ...mapLink,
   }) + (teamPart ? '\n' + teamPart : '') + checksPart + splitPart + describePart;
 
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, body.replace(MARKER, '') + '\n');

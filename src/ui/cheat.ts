@@ -118,7 +118,7 @@ function card(f: CheatFinding, i: number, deps: CheatDeps) {
   );
 }
 
-export function renderCheatReport(app: HTMLElement, r: CheatReport, label: string, deps: CheatDeps & { again: () => void; shareUrl?: string }) {
+export function renderCheatReport(app: HTMLElement, r: CheatReport, label: string, deps: CheatDeps & { again: () => void; againLabel?: string; shareUrl?: string }) {
   const answer = r.verdict === 'cheated' ? 'Yes' : r.verdict === 'shortcuts' ? 'Sort of' : 'No';
   document.title = `Did the AI cheat? ${answer} · Review Map`;
   const tone = r.verdict === 'cheated' ? 'bad' : r.verdict === 'shortcuts' ? 'warn' : 'good';
@@ -128,7 +128,7 @@ export function renderCheatReport(app: HTMLElement, r: CheatReport, label: strin
   send.addEventListener('click', () => void deps.copy(cheatPrompt(r), 'Message'));
   const share = h('button', { className: 'btn', type: 'button' }, 'Share result');
   share.addEventListener('click', () => void deps.copy(cheatShareText(r, deps.shareUrl ?? `${SITE}#/cheat`), 'Summary (no code or paths)'));
-  const again = h('button', { className: 'btn', type: 'button' }, 'Check another');
+  const again = h('button', { className: 'btn', type: 'button' }, deps.againLabel ?? 'Check another');
   again.addEventListener('click', deps.again);
   const install = h('button', { className: 'cmd', type: 'button', title: 'Copy' }, h('span', { className: 'muted' }, '$ '), 'npx reviewmap seatbelt --install');
   install.addEventListener('click', () => void deps.copy('npx reviewmap seatbelt --install', 'Command'));

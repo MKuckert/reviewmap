@@ -29,4 +29,4 @@ jobs:
       - name: CLI smoke test
         run: node lib/cli.js --version && node lib/cli.js --base HEAD && node lib/cli.js mcp < /dev/null
       - name: Action bundle is up to date
-        run: git diff --exit-code -- action/ || (echo "Run npm run build:node and commit action/index.mjs" && exit 1)
+        run: git diff --exit-code --stat -- action/ || (echo "Run npm run build:node and commit action/" && exit 1)

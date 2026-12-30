@@ -1,7 +1,7 @@
 import type { Finding, FileReport, Level, Report } from '../core/types.js';
 import { LEVEL_RANK, checklistMarkdown } from '../core/analyze.js';
 import { RULES, SEVERITY_LABEL } from '../core/rules.js';
-import { LEVEL_LABEL, SITE, minutesText, noiseText, reviewOrder, verdict } from '../core/summary.js';
+import { LEVEL_LABEL, SITE, minutesText, noiseText, raise, reviewOrder, verdict, type FileProblem } from '../core/summary.js';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const where = (f: Finding) => (f.line ? `${f.lineType === 'del' ? 'removed line ' : 'L'}${f.line}` : '');
@@ -73,27 +73,14 @@ export interface MarkdownOptions {
   blobBase?: string;
   /** Link to the interactive map. */
   mapUrl?: string;
+  /** What that link says, when it isn't the web app. */
+  mapText?: string;
   /** Every finding with why and what to check (for agents), instead of a compact table (for people). */
   detail?: boolean;
   /** Hidden marker so a bot can find and update its own comment. */
   marker?: string;
   /** Problems other checks found (launch check, "will it break?"), shown next to their file. */
   problems?: FileProblem[];
-}
-
-export interface FileProblem {
-  path?: string;
-  line?: number;
-  title: string;
-  severity: Exclude<Level, 'skip'>;
-}
-
-/** For display only: a file with a high problem shouldn't say "Glance" or "safe to skip". */
-function raise(r: Report, problems: FileProblem[]): Report {
-  const worse = (a: Level, b: Level) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a);
-  const files = r.files.map((f) => ({ ...f, level: problems.filter((p) => p.path === f.file.path).reduce<Level>((l, p) => worse(l, p.severity), f.level) }));
-  files.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level]); // Stable: the order inside a level stays.
-  return { ...r, files, level: files.reduce<Level>((l, f) => worse(l, f.level), r.level) };
 }
 
 const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/</g, '&lt;');
@@ -167,7 +154,7 @@ export function formatMarkdown(report: Report, o: MarkdownOptions = {}): string 
     }
   }
   if (!o.detail) {
-    const links = [o.mapUrl ? `[Open the full map](${o.mapUrl})` : '', `Made with [Review Map](${SITE}). Rule-based, no AI.`].filter(Boolean);
+    const links = [o.mapUrl ? `[${o.mapText ?? 'Open the full map'}](${o.mapUrl})` : '', `Made with [Review Map](${SITE}). Rule-based, no AI.`].filter(Boolean);
     out.push(`<sub>${links.join(' · ')}</sub>`);
   }
   return out.join('\n').trimEnd() + '\n';
