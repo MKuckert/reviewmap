@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+Set `"onlyMyRules": true` in `.reviewmap.json` and only your own list decides the rating. Hover over a file to see code
+that moved in or out of it, with where it came from and how many lines changed on the way. Uses the Review Map 1.21 engine.
+
 ## 0.2.2
 
 Watch a single function or class in `.reviewmap.json`, with a note on what to check. Watched code that moves to another
