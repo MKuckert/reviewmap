@@ -5999,7 +5999,7 @@ Nothing new since \`${sha}\`: the changes are as they were reviewed (a rebase or
 }
 
 // src/node/action.ts
-var VERSION = true ? "1.20.0" : "0.0.0-dev";
+var VERSION = true ? "1.21.0" : "0.0.0-dev";
 var MARKER = "<!-- reviewmap-action -->";
 var input = (name2, fallback = "") => (process.env[`INPUT_${name2.toUpperCase().replace(/ /g, "_")}`] ?? "").trim() || fallback;
 var bool = (name2, fallback) => {
