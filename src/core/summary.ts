@@ -31,10 +31,13 @@ export function carefulCount(r: Report): number {
   return r.files.filter((f) => LEVEL_RANK[f.level] >= LEVEL_RANK.high).length;
 }
 
+export const OWN_RULES_TEXT = 'Rated only by the rules in .reviewmap.json. The built-in checks are off unless listed there.';
+
 /** One sentence that says how worried to be. */
 export function verdict(r: Report): string {
   const careful = carefulCount(r);
   if (careful > 0) return `${careful} file${careful === 1 ? '' : 's'} need${careful === 1 ? 's' : ''} a careful look.`;
+  if (r.ownRules && reviewOrder(r).length) return r.files.some((f) => f.findings.length) ? 'Your team’s rules flag something small.' : 'Nothing here matches your team’s rules.';
   if (reviewOrder(r).length) return 'Nothing alarming. A normal read-through is enough.';
   return 'Only generated files and formatting. Nothing to review.';
 }
@@ -59,8 +62,9 @@ export interface FileProblem {
   severity: Exclude<Level, 'skip'>;
 }
 
-/** For display only: a file with a high problem shouldn't say "Glance" or "safe to skip". */
+/** For display only: a file with a high problem shouldn't say "Glance" or "safe to skip". With onlyMyRules, only the team's rules decide. */
 export function raise(r: Report, problems: FileProblem[]): Report {
+  if (r.ownRules) return r;
   const worse = (a: Level, b: Level) => (LEVEL_RANK[b] > LEVEL_RANK[a] ? b : a);
   const files = r.files.map((f) => ({ ...f, level: problems.filter((p) => p.path === f.file.path).reduce<Level>((l, p) => worse(l, p.severity), f.level) }));
   files.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level]); // Stable: the order inside a level stays.

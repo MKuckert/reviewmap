@@ -16,6 +16,7 @@ import { locateWatched, type Watched } from '../../src/core/watch.js';
 import { checkScope, scopePrompt } from '../../src/core/scope.js';
 import { checkRegistries, runShip, allFixesPrompt, type ShipFinding } from '../../src/core/ship/index.js';
 import { planSplit, splitCommands } from '../../src/core/split.js';
+import { movesText } from '../../src/core/moved.js';
 import { noiseText, reviewOrder } from '../../src/core/summary.js';
 import type { FileReport, Finding, Level, Report } from '../../src/core/types.js';
 import { formatScopeMarkdown, formatSplitMarkdown } from '../../src/node/extras.js';
@@ -125,6 +126,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
           t.resourceUri = uri(p);
           t.description = `${p.includes('/') ? p.slice(0, p.lastIndexOf('/')) + ' · ' : ''}+${f.file.additions} −${f.file.deletions}${f.noise ? ` · ${noiseText(f)}` : ''}`;
           t.tooltip = new vscode.MarkdownString(`**${LEVEL_LABEL[f.level]}** \`${p}\`${f.findings.length ? '\n\n' + f.findings.map((x) => `- ${x.title}`).join('\n') : ''}`);
+          const moved = movesText(state.report?.moves ?? [], p);
+          if (moved.length) t.tooltip.appendMarkdown(`\n\nMoved code:\n\n${moved.map((m) => `- ${m}`).join('\n')}`);
           t.iconPath = new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor(LEVEL_COLOR[f.level]));
           if (f.level !== 'skip') t.checkboxState = reviewed.has(reviewKey(f)) ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
           t.command = open(p, f.findings.find((x) => x.line && x.lineType !== 'del')?.line);

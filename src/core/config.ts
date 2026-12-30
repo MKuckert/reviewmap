@@ -3,6 +3,7 @@
  * mark paths your team cares about, and add your own rules. Plain JSON so anyone can read it.
  *
  * {
+ *   "onlyMyRules": false,
  *   "ignore": ["docs/**", "*.snap"],
  *   "rules": { "todo-added": "off", "new-dependency": "high", "placeholder": "off" },
  *   "watch": { "db/**": "high", "src/billing/refund.ts#refund": { "level": "critical", "note": "Nobody can be refunded twice" } },
@@ -76,6 +77,8 @@ export interface TeamRules {
 }
 
 export interface Config {
+  /** Rate changes by this file alone: "watch", "custom" and the built-in checks listed under "rules". */
+  onlyMyRules?: boolean;
   ignore?: string[];
   rules?: Record<string, RuleSetting>;
   watch?: Record<string, TeamLevel | { level: TeamLevel; note?: string }>;
@@ -93,6 +96,7 @@ export interface LoadedTeam {
 /** A config ready to use: globs and patterns compiled. */
 export interface LoadedConfig {
   raw: Config;
+  onlyMyRules: boolean;
   ignored: (path: string) => boolean;
   /** undefined: keep the rule as it is. null: the rule is off. */
   severity: (rule: string) => Severity | null | undefined;
@@ -133,7 +137,7 @@ const toSeverity = (s: RuleSetting | undefined, fallback: Severity): Severity =>
 
 const NO_TEAM: LoadedTeam = { reviewers: [], checklists: [], block: {} };
 
-export const NO_CONFIG: LoadedConfig = { raw: {}, ignored: () => false, severity: () => undefined, watches: [], custom: [], allowed: () => undefined, team: NO_TEAM, errors: [] };
+export const NO_CONFIG: LoadedConfig = { raw: {}, onlyMyRules: false, ignored: () => false, severity: () => undefined, watches: [], custom: [], allowed: () => undefined, team: NO_TEAM, errors: [] };
 
 /** Parse and check a .reviewmap.json. Problems come back in `errors`; the rest still applies. */
 export function loadConfig(text: string | undefined): LoadedConfig {
@@ -146,7 +150,7 @@ export function loadConfig(text: string | undefined): LoadedConfig {
     return { ...NO_CONFIG, errors: [`${CONFIG_FILE} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`] };
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...NO_CONFIG, errors: [`${CONFIG_FILE} should be a JSON object.`] };
-  for (const k of Object.keys(raw)) if (!['ignore', 'rules', 'watch', 'custom', 'allow', 'team', '$schema'].includes(k)) errors.push(`Unknown setting "${k}" (use ignore, rules, watch, custom, allow or team).`);
+  for (const k of Object.keys(raw)) if (!['onlyMyRules', 'ignore', 'rules', 'watch', 'custom', 'allow', 'team', '$schema'].includes(k)) errors.push(`Unknown setting "${k}" (use ignore, rules, watch, custom, allow, team or onlyMyRules).`);
 
   const strings = (v: unknown, what: string) => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : (v !== undefined && errors.push(`"${what}" should be a list of path patterns.`), []));
   const ignore = strings(raw.ignore, 'ignore').map(globToRegExp);
@@ -201,8 +205,13 @@ export function loadConfig(text: string | undefined): LoadedConfig {
 
   const team = loadTeam(raw.team, errors);
 
+  if (raw.onlyMyRules !== undefined && typeof raw.onlyMyRules !== 'boolean') errors.push('"onlyMyRules" should be true or false.');
+  const onlyMyRules = raw.onlyMyRules === true;
+  if (onlyMyRules && !watches.length && !custom.length && ![...rules.values()].some(Boolean)) errors.push('"onlyMyRules" is on, but there is nothing under "watch", "custom" or "rules", so nothing will be flagged.');
+
   return {
     raw,
+    onlyMyRules,
     team,
     ignored: (p) => ignore.some((g) => g.test(p)),
     severity: (rule) => rules.get(rule),

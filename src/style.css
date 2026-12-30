@@ -929,6 +929,23 @@ kbd {
 .ln-del .sign {
   color: var(--del);
 }
+.own-rules {
+  margin: 12px 0 0;
+}
+.ln.moved .code {
+  border-left: 2px dashed var(--muted);
+}
+.moved-note {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-2);
+  font-size: 14px;
+}
+.moved-note ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
 .flag td:first-child {
   box-shadow: inset 3px 0 0 var(--sev-c);
 }

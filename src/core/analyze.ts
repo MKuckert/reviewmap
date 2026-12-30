@@ -19,7 +19,8 @@ function noiseOf(f: FileDiff, kind: FileReport['kind']): FileReport['noise'] {
   return undefined;
 }
 
-function levelOf(findings: Finding[], noise: FileReport['noise']): { score: number; level: Level } {
+/** `ownRules`: the strictest finding is the level. Built-in scoring, where small things add up, stays out of it. */
+function levelOf(findings: Finding[], noise: FileReport['noise'], ownRules: boolean): { score: number; level: Level } {
   const byRule = new Map<string, Finding[]>();
   for (const f of findings) byRule.set(f.rule, [...(byRule.get(f.rule) ?? []), f]);
   let score = 0;
@@ -30,9 +31,9 @@ function levelOf(findings: Finding[], noise: FileReport['noise']): { score: numb
     score += WEIGHT[s] + Math.min(list.length - 1, 3);
   }
   if (noise && max < 3) return { score, level: 'skip' };
-  if (max === 4 || score >= 40) return { score, level: 'critical' };
-  if (max === 3 || score >= 15) return { score, level: 'high' };
-  if (max === 2 || score >= 4) return { score, level: 'medium' };
+  if (max === 4 || (!ownRules && score >= 40)) return { score, level: 'critical' };
+  if (max === 3 || (!ownRules && score >= 15)) return { score, level: 'high' };
+  if (max === 2 || (!ownRules && score >= 4)) return { score, level: 'medium' };
   return { score, level: 'low' };
 }
 
@@ -72,12 +73,13 @@ function copyPaste(files: FileReport[]): Finding[] {
   return out;
 }
 
-/** Apply .reviewmap.json rule settings: drop rules that are off, change severities. */
+/** Apply .reviewmap.json rule settings: drop rules that are off (or not listed, with onlyMyRules), change severities. */
 function tune(findings: Finding[], config: LoadedConfig): Finding[] {
   const out: Finding[] = [];
+  const own = new Set(config.custom.map((c) => c.rule.id));
   for (const f of findings) {
     const s = config.severity(f.rule);
-    if (s === null) continue;
+    if (s === null || (s === undefined && config.onlyMyRules && !own.has(f.rule))) continue;
     out.push(s ? { ...f, severity: s } : f);
   }
   return out;
@@ -183,7 +185,7 @@ export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG, foun
     const own = watchFindings(r.file, config, watched);
     r.findings.push(...own);
     r.findings.sort((a, b) => b.severity - a.severity || (a.line ?? 0) - (b.line ?? 0));
-    Object.assign(r, levelOf(r.findings, own.some((f) => f.rule !== 'watch-not-found') ? undefined : r.noise));
+    Object.assign(r, levelOf(r.findings, own.some((f) => f.rule !== 'watch-not-found') ? undefined : r.noise, config.onlyMyRules));
   }
   reports.sort((a, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a.level] || b.score - a.score || a.file.path.localeCompare(b.file.path));
 
@@ -234,8 +236,13 @@ export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG, foun
   const top = Math.max(0, ...reports.map((r) => LEVEL_RANK[r.level]), ...prFindings.map((f) => (f.severity === 4 ? 4 : f.severity === 3 ? 3 : 2)));
   const level = (Object.keys(LEVEL_RANK) as Level[]).find((l) => LEVEL_RANK[l] === top) ?? 'low';
 
+  // `found` may be from a larger diff: keep the moves whose lines are in this one.
+  const has = (path: string, start: number, end: number) => files.some((f) => f.path === path && f.hunks.some((h) => h.lines.some((l) => l.type === 'add' && l.newNo! >= start && l.newNo! <= end)));
+
   return {
     files: reports,
+    ownRules: config.onlyMyRules,
+    moves: watched.moves.filter((m) => has(m.to, m.start, m.end)),
     prFindings,
     totals: {
       files: reports.length,

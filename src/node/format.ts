@@ -1,7 +1,8 @@
 import type { Finding, FileReport, Level, Report } from '../core/types.js';
 import { LEVEL_RANK, checklistMarkdown } from '../core/analyze.js';
 import { RULES, SEVERITY_LABEL } from '../core/rules.js';
-import { LEVEL_LABEL, SITE, minutesText, noiseText, raise, reviewOrder, verdict, type FileProblem } from '../core/summary.js';
+import { movesText, type Move } from '../core/moved.js';
+import { LEVEL_LABEL, OWN_RULES_TEXT, SITE, minutesText, noiseText, raise, reviewOrder, verdict, type FileProblem } from '../core/summary.js';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const where = (f: Finding) => (f.line ? `${f.lineType === 'del' ? 'removed line ' : 'L'}${f.line}` : '');
@@ -43,6 +44,8 @@ export function formatText(r: Report, o: TextOptions): string {
     ),
   );
 
+  if (r.ownRules) out.push(dim(OWN_RULES_TEXT));
+
   const width = Math.min(60, Math.max(...reviewOrder(r).map((f) => f.file.path.length), 10));
   for (const f of reviewOrder(r)) {
     out.push('');
@@ -55,6 +58,9 @@ export function formatText(r: Report, o: TextOptions): string {
     }
     if (shown.length < f.findings.length) out.push(dim(`   + ${plural(f.findings.length - shown.length, 'more flag')} (use --all)`));
     if (!f.findings.length) out.push(dim('   Nothing flagged. Read it normally.'));
+    const moved = movesText(r.moves, f.file.path);
+    for (const m of o.all ? moved : moved.slice(0, 3)) out.push(dim(`   ↪ ${m}`));
+    if (!o.all && moved.length > 3) out.push(dim(`   ↪ +${moved.length - 3} more moved blocks (use --all)`));
   }
 
   if (r.prFindings.length) {
@@ -111,6 +117,8 @@ export function formatMarkdown(report: Report, o: MarkdownOptions = {}): string 
     '',
   );
 
+  if (r.ownRules) out.push(`_${OWN_RULES_TEXT}_`, '');
+
   const order = reviewOrder(r);
   if (o.detail) {
     for (const f of order) {
@@ -120,6 +128,7 @@ export function formatMarkdown(report: Report, o: MarkdownOptions = {}): string 
         out.push(`- **${x.title}**${x.line ? ` (${where(x)})` : ''}. ${x.why} Check: ${x.check}`);
         if (x.excerpt) out.push(`  \`${x.excerpt.slice(0, 140).replace(/`/g, "'")}\``);
       }
+      for (const m of movesText(r.moves, f.file.path)) out.push(`- ${m}`);
       out.push('');
     }
   } else if (order.length) {
@@ -141,6 +150,14 @@ export function formatMarkdown(report: Report, o: MarkdownOptions = {}): string 
     out.push('');
   }
 
+  if (!o.detail && r.moves.length) {
+    const lines = (m: Move) => m.end - m.start + 1;
+    const total = r.moves.reduce((n, m) => n + lines(m), 0);
+    out.push(`<details><summary>Moved code (${plural(total, 'line')})</summary>`, '', 'Already in the project before, so compare instead of reading it as new:', '');
+    for (const m of [...r.moves].sort((a, b) => lines(b) - lines(a)).slice(0, 15)) out.push(`- ${plural(lines(m), 'line')} from \`${m.from}\` to ${m.from === m.to ? 'another place in it' : fileLink(m.to, m.start, o)}, ${m.edited ? `${m.edited} changed` : 'unchanged'}`);
+    if (r.moves.length > 15) out.push(`- +${r.moves.length - 15} more`);
+    out.push('', '</details>', '');
+  }
   if (!o.detail && r.checklist.length) {
     out.push(`<details><summary>Review checklist (${r.checklist.length})</summary>`, '');
     out.push(checklistMarkdown(r).split('\n').slice(2, -2).join('\n'));
@@ -169,6 +186,7 @@ export function formatJson(r: Report): string {
       {
         level: r.level,
         verdict: verdict(r),
+        ownRules: r.ownRules,
         minutes: r.minutes,
         totals: r.totals,
         files: r.files.map((f) => ({
@@ -181,6 +199,7 @@ export function formatJson(r: Report): string {
           deletions: f.file.deletions,
           findings: f.findings,
         })),
+        moves: r.moves,
         prFindings: r.prFindings,
         checklist: r.checklist,
       },

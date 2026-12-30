@@ -2,10 +2,11 @@
  * What the "watch" list in .reviewmap.json covers in a diff: whole paths, single functions, and code that was
  * moved out of either. Uses the changed files' text when it has it, and only the diff when it doesn't.
  */
-import { language } from './classify.js';
+import { kindOf, language } from './classify.js';
 import type { LoadedConfig, WatchRule } from './config.js';
 import { parseDiff } from './diff.js';
 import { findDefinitions } from './functions.js';
+import { findMoves, MoveFinder, tellingLines, type Move } from './moved.js';
 import type { DiffLine, FileDiff, Finding, Severity } from './types.js';
 
 /** Lines of one file that a watch rule covers. Plain data, so a report can carry it along. */
@@ -30,6 +31,8 @@ export interface Watched {
   spans: WatchSpan[];
   /** Rules that name a function their file doesn't have. */
   missing: { rule: string; path: string }[];
+  /** All code that moved in the change, watched or not. */
+  moves: Move[];
 }
 
 const SEVERITY = { low: 1, medium: 2, high: 3, critical: 4 } as const;
@@ -89,54 +92,6 @@ function findInHunks(f: FileDiff, name: string, side: Side): Found[] {
 const changedOn = (f: FileDiff, side: Side) => f.hunks.flatMap((h) => h.lines.filter((l) => l.type === (side === 'new' ? 'add' : 'del')));
 const within = (l: DiffLine, side: Side, s: { start: number; end: number }) => numberOn(l, side)! >= s.start && numberOn(l, side)! <= s.end;
 
-// ----------------------------------------------------------------------------- moved code
-
-/** Same line, whatever its indentation and whether it's exported. */
-const plain = (s: string) => s.trim().replace(/\s+/g, ' ').replace(/^export (?:default )?/, '');
-/** Long enough to recognise, and not an import. */
-const telling = (s: string) => s.length >= 8 && /[a-z]/i.test(s) && !/^(?:import|from|use|using|package|#include|require)\b/.test(s) && !/^(?:\/\/|\/\*|\*|#)/.test(s);
-const tellingLines = (lines: DiffLine[]) => lines.map((line) => ({ line, text: plain(line.text) })).filter((x) => telling(x.text));
-
-interface Block {
-  start: number;
-  end: number;
-  same: number;
-}
-
-/** Runs of removed lines that turn up again, in order, among another file's added lines. Small edits are fine. */
-function movedBlocks(removed: DiffLine[], added: DiffLine[]): Block[] {
-  const old = tellingLines(removed);
-  const where = new Map<string, number[]>();
-  old.forEach((x, i) => where.set(x.text, [...(where.get(x.text) ?? []), i]));
-  const out: Block[] = [];
-  let run: { first: DiffLine; last: DiffLine; at: number; same: number; edits: number; pending: number; chars: number } | undefined;
-  const close = () => {
-    if (run && run.same >= 3 && run.chars >= 40 && run.same >= run.edits) out.push({ start: run.first.newNo!, end: run.last.newNo!, same: run.same });
-    run = undefined;
-  };
-  for (const { line, text } of tellingLines(added)) {
-    const spots = where.get(text) ?? [];
-    const next = run && spots.find((p) => p > run!.at && p <= run!.at + 8);
-    if (run && next !== undefined) {
-      run.at = next;
-      run.last = line;
-      run.same++;
-      run.chars += text.length;
-      run.edits += run.pending;
-      run.pending = 0;
-      continue;
-    }
-    if (run && run.pending < 3 && !(spots.length && run.same < 3)) {
-      run.pending++;
-      continue;
-    }
-    close();
-    if (spots.length) run = { first: line, last: line, at: spots[0]!, same: 1, edits: 0, pending: 0, chars: text.length };
-  }
-  close();
-  return out;
-}
-
 // ----------------------------------------------------------------------------- locate
 
 /**
@@ -146,8 +101,9 @@ function movedBlocks(removed: DiffLine[], added: DiffLine[]): Block[] {
 export function locateWatched(files: FileDiff[], config: LoadedConfig, read: (path: string) => string | undefined = () => undefined): Watched {
   const spans: WatchSpan[] = [];
   const missing: Watched['missing'] = [];
-  if (!config.watches.length) return { spans, missing };
   const usable = files.filter((f) => !f.binary && !config.ignored(f.path));
+  const moves = findMoves(usable.filter((f) => !['generated', 'lockfile'].includes(kindOf(f))));
+  if (!config.watches.length) return { spans, missing, moves };
   /** Lines that left a watched place, to look for elsewhere. */
   const left: { rule: WatchRule; file: FileDiff; lines: DiffLine[]; span?: WatchSpan }[] = [];
 
@@ -183,11 +139,12 @@ export function locateWatched(files: FileDiff[], config: LoadedConfig, read: (pa
 
   for (const l of left) {
     const removed = tellingLines(l.lines).length;
+    const finder = new MoveFinder([{ from: l, lines: l.lines }]);
     for (const f of usable) {
       if (f === l.file || f.status === 'deleted') continue;
       const added = changedOn(f, 'new');
       if (!added.length) continue;
-      const blocks: Block[] = l.lines.length ? movedBlocks(l.lines, added) : [];
+      const blocks: { start: number; end: number; same: number }[] = finder.find(added, { min: 3, chars: 40 });
       if (l.span?.gone) {
         // The whole function by its name, which also finds short ones and covers lines edited on the way.
         const name = l.rule.name!.split(/\.|::/).pop()!;
@@ -207,7 +164,7 @@ export function locateWatched(files: FileDiff[], config: LoadedConfig, read: (pa
       }
     }
   }
-  return { spans, missing };
+  return { spans, missing, moves };
 }
 
 /** The same, reading the files it needs first. Files that can't be read are looked up in the diff alone. */
@@ -268,7 +225,7 @@ export function watchFindings(f: FileDiff, config: LoadedConfig, watched: Watche
     if (!moved.length || (!w.name && paths.some((p) => SEVERITY[p.level] >= SEVERITY[w.level]))) continue;
     for (const from of new Set(moved.map((x) => x.s.from!))) {
       const parts = moved.filter((x) => x.s.from === from);
-      const added = changedOn(f, 'new').filter((l) => telling(plain(l.text)) && parts.some((x) => within(l, 'new', x.s))).length;
+      const added = tellingLines(changedOn(f, 'new').filter((l) => parts.some((x) => within(l, 'new', x.s)))).length;
       const same = parts.reduce((n, x) => n + x.s.same!, 0);
       const edited = Math.max(0, added - same);
       add(w, {

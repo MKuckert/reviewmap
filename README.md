@@ -603,6 +603,7 @@ Put a `.reviewmap.json` in the root of your repo. Every part is optional.
 
 | Setting | What it does |
 | --- | --- |
+| `onlyMyRules` | `true` rates changes by this file alone. See [Only your own rules](#only-your-own-rules). |
 | `ignore` | Paths to skip everywhere. Patterns work like `.gitignore`. |
 | `rules` | Turn a check `off`, or set it to `low`, `medium`, `high` or `critical`. Works for review checks, "Did the AI cheat?" and the launch check. |
 | `watch` | Paths, functions and classes your team cares about. Any change there is rated at least this level. See [Watch one function](#watch-one-function). |
@@ -635,6 +636,29 @@ Add `#name` to a path in `watch` to follow one function, class or constant inste
 
 It works by name in most languages with functions (JavaScript, TypeScript, Python, Go, Java, Kotlin, C#, C and C++, Rust, Ruby, PHP, Swift, SQL), without a full parser, so unusual formatting can be missed.
 With a pasted diff there's no file to read, and a change deep inside a long method can be missed.
+
+### Only your own rules
+
+Already know which parts of your project are dangerous? Turn the built-in checks off and let your own list decide:
+
+```json
+{
+  "onlyMyRules": true,
+  "watch": {
+    "src/billing/**": "critical",
+    "src/auth/session.ts#createSession": { "level": "high", "note": "Sessions must expire" }
+  },
+  "rules": { "secret-in-code": "critical" }
+}
+```
+
+Only `watch`, `custom` and the built-in checks you list under `rules` count. A file gets the level of the strictest one that matches, and everything else is "Glance".
+The report says that it was rated this way, so nobody mistakes a quiet report for a full check. "Did the AI cheat?" and the launch check still run and are shown separately, but don't change the rating.
+
+### Moved code
+
+When a block of code moves to another file, or to another place in the same file, the report says where it came from and how many lines changed on the way, so you can compare it instead of reading it as new.
+It needs at least 4 lines that say something: imports, comments and brackets don't count. It never lowers a rating, because code that was fine in one place can be wrong in another.
 
 ## What it checks
 

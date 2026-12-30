@@ -1,3 +1,5 @@
+import type { Move } from './moved.js';
+
 export type LineType = 'add' | 'del' | 'ctx';
 
 export interface DiffLine {
@@ -70,6 +72,10 @@ export interface FileReport {
 
 export interface Report {
   files: FileReport[];
+  /** Rated by the repo's own rules alone ("onlyMyRules"). */
+  ownRules: boolean;
+  /** Code that moved from one place to another. It never changes a level. */
+  moves: Move[];
   /** Findings about the pull request as a whole (e.g. "no tests changed"). */
   prFindings: Finding[];
   totals: { files: number; additions: number; deletions: number; reviewFiles: number; skippedFiles: number; skippedLines: number };

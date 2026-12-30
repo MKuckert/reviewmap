@@ -3,7 +3,7 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/600.css';
 import './style.css';
 
-import type { Category, FileReport, Finding, Level, Report } from './core/types.js';
+import type { Category, DiffLine, FileReport, Finding, Level, Report } from './core/types.js';
 import { analyze, checklistMarkdown, LEVEL_RANK } from './core/analyze.js';
 import { RULES, SEVERITY_LABEL } from './core/rules.js';
 import { SAMPLES } from './samples/index.js';
@@ -16,7 +16,8 @@ import { renderSharedShip, renderShipHome, renderShipReport, type ShipDeps } fro
 import { anywhereSection, launchHero } from './ui/home.js';
 import { decodeShared, SHARE_PREFIX } from './core/share.js';
 import { fromEntries, fromFileList, fromGitHub, parseRepo } from './ui/shipLoad.js';
-import { raise, SITE } from './core/summary.js';
+import { OWN_RULES_TEXT, raise, SITE, verdict as verdictText } from './core/summary.js';
+import { movesText } from './core/moved.js';
 import type { EmbeddedReport } from './core/embedded.js';
 import { detectCheats, type CheatReport } from './core/cheat.js';
 import { cheatSample, CHEAT_SAMPLE_TITLE } from './samples/cheat.js';
@@ -425,7 +426,6 @@ function renderReport() {
   document.title = `${LEVEL_LABEL[r.level]}: ${sourceLabel} · Review Map`;
   const review = r.files.filter((f) => f.level !== 'skip');
   const skipped = r.files.filter((f) => f.level === 'skip');
-  const careful = review.filter((f) => LEVEL_RANK[f.level] >= 3).length;
   const done = review.filter((f) => reviewed.has(f.file.path)).length;
 
   const copyBtn = h('button', { className: 'btn primary', type: 'button' }, 'Copy checklist');
@@ -439,12 +439,7 @@ function renderReport() {
       location.hash = '#/';
     });
 
-  const verdict =
-    careful > 0
-      ? `${careful} file${careful === 1 ? '' : 's'} need${careful === 1 ? 's' : ''} a careful look.`
-      : review.length
-        ? 'Nothing alarming. A normal read-through is enough.'
-        : 'Only generated files and formatting. Nothing to review.';
+  const verdict = verdictText(r);
 
   const map = h('div', { className: 'map' });
   const legend = h(
@@ -497,6 +492,7 @@ function renderReport() {
       ),
       embedded && blockedBanner(embedded.blocked),
       sinceBanner(),
+      r.ownRules ? h('p', { className: 'muted small own-rules' }, OWN_RULES_TEXT) : null,
       cheatBanner(),
       r.prFindings.length ? h('ul', { className: 'pr-flags' }, r.prFindings.map((f) => h('li', {}, sevChip(f.severity), h('b', {}, f.title), h('span', { className: 'muted' }, ` ${f.why}`)))) : null,
       h(
@@ -584,6 +580,11 @@ function filePanel(r: Report): HTMLElement {
       )
     : h('p', { className: 'muted why-none' }, f.noise ? `Skipped: ${f.noise === 'formatting' ? 'only whitespace and formatting changed' : f.noise === 'rename' ? 'the file was renamed, the content is the same' : `${f.noise} file`}.` : 'Nothing flagged. Read it normally.');
 
+  const moved = movesText(r.moves, f.file.path);
+  const cameFrom = r.moves.filter((m) => m.to === f.file.path);
+  const wentTo = r.moves.filter((m) => m.from === f.file.path);
+  const movedLine = (l: DiffLine) => (l.type === 'add' ? cameFrom.some((m) => l.newNo! >= m.start && l.newNo! <= m.end) : l.type === 'del' && wentTo.some((m) => l.oldNo! >= m.oldStart && l.oldNo! <= m.oldEnd));
+
   const hunks = f.file.binary
     ? h('p', { className: 'muted' }, 'Binary file. Nothing to show.')
     : h(
@@ -606,7 +607,7 @@ function filePanel(r: Report): HTMLElement {
                   const top = flags?.reduce((m, x) => Math.max(m, x.severity), 0);
                   return h(
                     'tr',
-                    { className: `ln ln-${l.type}${top ? ` flag sev-row-${top}` : ''}`, ...(flags ? { id: `L-${key.replace(':', '-')}` } : {}) },
+                    { className: `ln ln-${l.type}${movedLine(l) ? ' moved' : ''}${top ? ` flag sev-row-${top}` : ''}`, ...(flags ? { id: `L-${key.replace(':', '-')}` } : {}) },
                     h('td', { className: 'no' }, l.oldNo ?? ''),
                     h('td', { className: 'no' }, l.newNo ?? ''),
                     h('td', { className: 'code' }, h('span', { className: 'sign' }, l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '), l.text, flags ? h('span', { className: 'tags' }, [...new Set(flags.map((x) => titleText(x)))].map((t) => h('span', { className: 'tag' }, t))) : null),
@@ -623,6 +624,7 @@ function filePanel(r: Report): HTMLElement {
     { className: 'file-panel' },
     h('header', { className: 'fp-head' }, h('div', {}, levelChip(f.level), ' ', pathEl(f.file.path)), h('div', { className: 'fp-actions' }, h('span', { className: 'muted small mono' }, `${f.language} · ${f.kind} · ${f.file.status}`), f.level !== 'skip' ? doneBtn : null)),
     findings,
+    moved.length ? h('div', { className: 'moved-note' }, h('b', {}, 'Moved code'), h('span', { className: 'muted' }, ' Already in the project before, so compare instead of reading it as new.'), h('ul', {}, moved.map((m) => h('li', {}, m)))) : null,
     hunks,
   );
 }

@@ -940,7 +940,7 @@ function globToRegExp(glob) {
 var SEV = { low: 1, medium: 2, high: 3, critical: 4 };
 var toSeverity = (s, fallback) => typeof s === "number" ? Math.min(4, Math.max(1, s)) : s && s !== "off" ? SEV[s] ?? fallback : fallback;
 var NO_TEAM = { reviewers: [], checklists: [], block: {} };
-var NO_CONFIG = { raw: {}, ignored: () => false, severity: () => void 0, watches: [], custom: [], allowed: () => void 0, team: NO_TEAM, errors: [] };
+var NO_CONFIG = { raw: {}, onlyMyRules: false, ignored: () => false, severity: () => void 0, watches: [], custom: [], allowed: () => void 0, team: NO_TEAM, errors: [] };
 function loadConfig(text) {
   if (!text?.trim()) return NO_CONFIG;
   const errors = [];
@@ -951,7 +951,7 @@ function loadConfig(text) {
     return { ...NO_CONFIG, errors: [`${CONFIG_FILE} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`] };
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...NO_CONFIG, errors: [`${CONFIG_FILE} should be a JSON object.`] };
-  for (const k of Object.keys(raw)) if (!["ignore", "rules", "watch", "custom", "allow", "team", "$schema"].includes(k)) errors.push(`Unknown setting "${k}" (use ignore, rules, watch, custom, allow or team).`);
+  for (const k of Object.keys(raw)) if (!["onlyMyRules", "ignore", "rules", "watch", "custom", "allow", "team", "$schema"].includes(k)) errors.push(`Unknown setting "${k}" (use ignore, rules, watch, custom, allow, team or onlyMyRules).`);
   const strings2 = (v, what) => Array.isArray(v) && v.every((x) => typeof x === "string") ? v : (v !== void 0 && errors.push(`"${what}" should be a list of path patterns.`), []);
   const ignore = strings2(raw.ignore, "ignore").map(globToRegExp);
   const rules = /* @__PURE__ */ new Map();
@@ -998,8 +998,12 @@ function loadConfig(text) {
     allow.push({ rule: a2, where: typeof a2.path === "string" && a2.path ? globToRegExp(a2.path) : void 0 });
   }
   const team = loadTeam(raw.team, errors);
+  if (raw.onlyMyRules !== void 0 && typeof raw.onlyMyRules !== "boolean") errors.push('"onlyMyRules" should be true or false.');
+  const onlyMyRules = raw.onlyMyRules === true;
+  if (onlyMyRules && !watches.length && !custom.length && ![...rules.values()].some(Boolean)) errors.push('"onlyMyRules" is on, but there is nothing under "watch", "custom" or "rules", so nothing will be flagged.');
   return {
     raw,
+    onlyMyRules,
     team,
     ignored: (p) => ignore.some((g2) => g2.test(p)),
     severity: (rule) => rules.get(rule),
@@ -1056,6 +1060,105 @@ function loadTeam(t, errors) {
   return { reviewers, checklists, block };
 }
 
+// src/core/moved.ts
+var plain = (s) => s.trim().replace(/\s+/g, " ").replace(/^export (?:default )?/, "");
+var telling = (s) => s.length >= 8 && /[a-z]/i.test(s) && !/^(?:import|from|use|using|package|#include|require)\b/.test(s) && !/^(?:\/\/|\/\*|\*|#|<!--)/.test(s);
+var tellingLines = (lines) => lines.map((line) => ({ line, text: plain(line.text) })).filter((x) => telling(x.text));
+var MAX_SPOTS = 24;
+var GAP_OLD = 8;
+var GAP_NEW = 3;
+var MoveFinder = class {
+  sources;
+  where = /* @__PURE__ */ new Map();
+  taken = /* @__PURE__ */ new Set();
+  constructor(sources) {
+    this.sources = sources.map((s) => ({ from: s.from, lines: tellingLines(s.lines) }));
+    this.sources.forEach(
+      (s, source) => s.lines.forEach((x, at9) => {
+        const spots = this.where.get(x.text);
+        if (spots) spots.push({ source, at: at9 });
+        else this.where.set(x.text, [{ source, at: at9 }]);
+      })
+    );
+  }
+  /** The best place for `lines[i]` to have come from: the one where the lines after it fit too. */
+  origin(lines, i, allowed) {
+    let best;
+    let most = 0;
+    const spots = this.where.get(lines[i].text) ?? [];
+    if (spots.length > MAX_SPOTS) return void 0;
+    for (const p of spots) {
+      const s = this.sources[p.source];
+      if (this.taken.has(`${p.source}:${p.at}`) || !allowed(s.from)) continue;
+      let n = 1;
+      while (n < 12 && lines[i + n] && s.lines[p.at + n]?.text === lines[i + n].text) n++;
+      if (n > most) [best, most] = [p, n];
+    }
+    return best;
+  }
+  /** Blocks among these added lines that were somewhere else before. Each removed line is used once. */
+  find(added2, o2) {
+    const allowed = o2.allowed ?? (() => true);
+    const lines = tellingLines(added2);
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const start = this.origin(lines, i, allowed);
+      if (!start) {
+        i++;
+        continue;
+      }
+      const source = this.sources[start.source];
+      const used = [start.at];
+      let last = i;
+      let chars = lines[i].text.length;
+      for (let j = i + 1; j < lines.length && j - last <= GAP_NEW; j++) {
+        const from = used[used.length - 1] + 1;
+        for (let at9 = from; at9 < from + GAP_OLD && at9 < source.lines.length; at9++) {
+          if (source.lines[at9].text !== lines[j].text || this.taken.has(`${start.source}:${at9}`)) continue;
+          used.push(at9);
+          chars += lines[j].text.length;
+          last = j;
+          break;
+        }
+      }
+      const edited = last - i + 1 - used.length;
+      if (used.length < o2.min || chars < o2.chars || edited > used.length) {
+        i++;
+        continue;
+      }
+      for (const at9 of used) this.taken.add(`${start.source}:${at9}`);
+      const old = used.map((at9) => source.lines[at9].line.oldNo);
+      out.push({ from: source.from, start: lines[i].line.newNo, end: lines[last].line.newNo, oldStart: old[0], oldEnd: old[old.length - 1], same: used.length, edited });
+      i = last + 1;
+    }
+    return out;
+  }
+};
+var MIN_LINES = 4;
+var MIN_CHARS = 90;
+function findMoves(files) {
+  const sources = files.flatMap((f) => f.hunks.map((h) => ({ from: { f, h }, lines: h.lines.filter((l) => l.type === "del") }))).filter((s) => s.lines.length);
+  if (!sources.length) return [];
+  const finder = new MoveFinder(sources);
+  const out = [];
+  for (const f of files)
+    for (const h of f.hunks) {
+      const added2 = h.lines.filter((l) => l.type === "add");
+      if (added2.length) for (const b of finder.find(added2, { min: MIN_LINES, chars: MIN_CHARS, allowed: (s) => s.h !== h })) out.push({ from: b.from.f.path, to: f.path, oldStart: b.oldStart, oldEnd: b.oldEnd, start: b.start, end: b.end, same: b.same, edited: b.edited });
+    }
+  return out;
+}
+var lineRange = (a2, b) => a2 === b ? `line ${a2}` : `lines ${a2}\u2013${b}`;
+var editedText = (n) => n ? `${n} line${n === 1 ? "" : "s"} changed on the way` : "unchanged";
+function movesText(moves, path) {
+  return [
+    ...moves.filter((m) => m.to === path).map((m) => `${cap(lineRange(m.start, m.end))} moved here from ${m.from === m.to ? `${lineRange(m.oldStart, m.oldEnd)} of this file` : m.from}, ${editedText(m.edited)}`),
+    ...moves.filter((m) => m.from === path && m.to !== path).map((m) => `Old ${lineRange(m.oldStart, m.oldEnd)} moved to ${m.to}`)
+  ];
+}
+var cap = (s) => s[0].toUpperCase() + s.slice(1);
+
 // src/core/watch.ts
 var SEVERITY = { low: 1, medium: 2, high: 3, critical: 4 };
 var MAX_READ = 60;
@@ -1097,46 +1200,12 @@ function findInHunks(f, name2, side) {
 }
 var changedOn = (f, side) => f.hunks.flatMap((h) => h.lines.filter((l) => l.type === (side === "new" ? "add" : "del")));
 var within = (l, side, s) => numberOn(l, side) >= s.start && numberOn(l, side) <= s.end;
-var plain = (s) => s.trim().replace(/\s+/g, " ").replace(/^export (?:default )?/, "");
-var telling = (s) => s.length >= 8 && /[a-z]/i.test(s) && !/^(?:import|from|use|using|package|#include|require)\b/.test(s) && !/^(?:\/\/|\/\*|\*|#)/.test(s);
-var tellingLines = (lines) => lines.map((line) => ({ line, text: plain(line.text) })).filter((x) => telling(x.text));
-function movedBlocks(removed2, added2) {
-  const old = tellingLines(removed2);
-  const where2 = /* @__PURE__ */ new Map();
-  old.forEach((x, i) => where2.set(x.text, [...where2.get(x.text) ?? [], i]));
-  const out = [];
-  let run2;
-  const close = () => {
-    if (run2 && run2.same >= 3 && run2.chars >= 40 && run2.same >= run2.edits) out.push({ start: run2.first.newNo, end: run2.last.newNo, same: run2.same });
-    run2 = void 0;
-  };
-  for (const { line, text } of tellingLines(added2)) {
-    const spots = where2.get(text) ?? [];
-    const next = run2 && spots.find((p) => p > run2.at && p <= run2.at + 8);
-    if (run2 && next !== void 0) {
-      run2.at = next;
-      run2.last = line;
-      run2.same++;
-      run2.chars += text.length;
-      run2.edits += run2.pending;
-      run2.pending = 0;
-      continue;
-    }
-    if (run2 && run2.pending < 3 && !(spots.length && run2.same < 3)) {
-      run2.pending++;
-      continue;
-    }
-    close();
-    if (spots.length) run2 = { first: line, last: line, at: spots[0], same: 1, edits: 0, pending: 0, chars: text.length };
-  }
-  close();
-  return out;
-}
 function locateWatched(files, config2, read = () => void 0) {
   const spans = [];
   const missing = [];
-  if (!config2.watches.length) return { spans, missing };
   const usable = files.filter((f) => !f.binary && !config2.ignored(f.path));
+  const moves = findMoves(usable.filter((f) => !["generated", "lockfile"].includes(kindOf(f))));
+  if (!config2.watches.length) return { spans, missing, moves };
   const left = [];
   for (const f of usable) {
     for (const w of config2.watches) {
@@ -1168,11 +1237,12 @@ function locateWatched(files, config2, read = () => void 0) {
   }
   for (const l of left) {
     const removed2 = tellingLines(l.lines).length;
+    const finder = new MoveFinder([{ from: l, lines: l.lines }]);
     for (const f of usable) {
       if (f === l.file || f.status === "deleted") continue;
       const added2 = changedOn(f, "new");
       if (!added2.length) continue;
-      const blocks = l.lines.length ? movedBlocks(l.lines, added2) : [];
+      const blocks = finder.find(added2, { min: 3, chars: 40 });
       if (l.span?.gone) {
         const name2 = l.rule.name.split(/\.|::/).pop();
         for (const s of findInHunks(f, name2, "new")) {
@@ -1191,7 +1261,7 @@ function locateWatched(files, config2, read = () => void 0) {
       }
     }
   }
-  return { spans, missing };
+  return { spans, missing, moves };
 }
 async function findWatched(diff, config2, read) {
   const files = parseDiff(diff);
@@ -1244,7 +1314,7 @@ function watchFindings(f, config2, watched) {
     if (!moved2.length || !w.name && paths.some((p) => SEVERITY[p.level] >= SEVERITY[w.level])) continue;
     for (const from of new Set(moved2.map((x) => x.s.from))) {
       const parts = moved2.filter((x) => x.s.from === from);
-      const added2 = changedOn(f, "new").filter((l) => telling(plain(l.text)) && parts.some((x) => within(l, "new", x.s))).length;
+      const added2 = tellingLines(changedOn(f, "new").filter((l) => parts.some((x) => within(l, "new", x.s)))).length;
       const same = parts.reduce((n, x) => n + x.s.same, 0);
       const edited = Math.max(0, added2 - same);
       add(w, {
@@ -1280,7 +1350,7 @@ function noiseOf(f, kind) {
   if (whitespaceOnly(f)) return "formatting";
   return void 0;
 }
-function levelOf(findings, noise) {
+function levelOf(findings, noise, ownRules) {
   const byRule = /* @__PURE__ */ new Map();
   for (const f of findings) byRule.set(f.rule, [...byRule.get(f.rule) ?? [], f]);
   let score = 0;
@@ -1291,9 +1361,9 @@ function levelOf(findings, noise) {
     score += WEIGHT[s] + Math.min(list2.length - 1, 3);
   }
   if (noise && max < 3) return { score, level: "skip" };
-  if (max === 4 || score >= 40) return { score, level: "critical" };
-  if (max === 3 || score >= 15) return { score, level: "high" };
-  if (max === 2 || score >= 4) return { score, level: "medium" };
+  if (max === 4 || !ownRules && score >= 40) return { score, level: "critical" };
+  if (max === 3 || !ownRules && score >= 15) return { score, level: "high" };
+  if (max === 2 || !ownRules && score >= 4) return { score, level: "medium" };
   return { score, level: "low" };
 }
 function copyPaste(files) {
@@ -1332,9 +1402,10 @@ function copyPaste(files) {
 }
 function tune(findings, config2) {
   const out = [];
+  const own = new Set(config2.custom.map((c) => c.rule.id));
   for (const f of findings) {
     const s = config2.severity(f.rule);
-    if (s === null) continue;
+    if (s === null || s === void 0 && config2.onlyMyRules && !own.has(f.rule)) continue;
     out.push(s ? { ...f, severity: s } : f);
   }
   return out;
@@ -1437,7 +1508,7 @@ function analyze(diffText, config2 = NO_CONFIG, found) {
     const own = watchFindings(r.file, config2, watched);
     r.findings.push(...own);
     r.findings.sort((a2, b) => b.severity - a2.severity || (a2.line ?? 0) - (b.line ?? 0));
-    Object.assign(r, levelOf(r.findings, own.some((f) => f.rule !== "watch-not-found") ? void 0 : r.noise));
+    Object.assign(r, levelOf(r.findings, own.some((f) => f.rule !== "watch-not-found") ? void 0 : r.noise, config2.onlyMyRules));
   }
   reports.sort((a2, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a2.level] || b.score - a2.score || a2.file.path.localeCompare(b.file.path));
   const prFindings = [];
@@ -1482,8 +1553,11 @@ function analyze(diffText, config2 = NO_CONFIG, found) {
   const checklist = [...byRule.values()].filter((e) => e.severity >= 2).sort((a2, b) => b.severity - a2.severity).map((e) => ({ category: e.category, check: e.check, paths: [...e.paths] }));
   const top = Math.max(0, ...reports.map((r) => LEVEL_RANK[r.level]), ...prFindings.map((f) => f.severity === 4 ? 4 : f.severity === 3 ? 3 : 2));
   const level = Object.keys(LEVEL_RANK).find((l) => LEVEL_RANK[l] === top) ?? "low";
+  const has2 = (path, start, end) => files.some((f) => f.path === path && f.hunks.some((h) => h.lines.some((l) => l.type === "add" && l.newNo >= start && l.newNo <= end)));
   return {
     files: reports,
+    ownRules: config2.onlyMyRules,
+    moves: watched.moves.filter((m) => has2(m.to, m.start, m.end)),
     prFindings,
     totals: {
       files: reports.length,
@@ -1534,9 +1608,11 @@ function reviewOrder(r) {
 function carefulCount(r) {
   return r.files.filter((f) => LEVEL_RANK[f.level] >= LEVEL_RANK.high).length;
 }
+var OWN_RULES_TEXT = "Rated only by the rules in .reviewmap.json. The built-in checks are off unless listed there.";
 function verdict(r) {
   const careful = carefulCount(r);
   if (careful > 0) return `${careful} file${careful === 1 ? "" : "s"} need${careful === 1 ? "s" : ""} a careful look.`;
+  if (r.ownRules && reviewOrder(r).length) return r.files.some((f) => f.findings.length) ? "Your team\u2019s rules flag something small." : "Nothing here matches your team\u2019s rules.";
   if (reviewOrder(r).length) return "Nothing alarming. A normal read-through is enough.";
   return "Only generated files and formatting. Nothing to review.";
 }
@@ -1550,6 +1626,7 @@ function atLeast(r, level) {
   return LEVEL_RANK[r.level] >= LEVEL_RANK[level];
 }
 function raise(r, problems) {
+  if (r.ownRules) return r;
   const worse = (a2, b) => LEVEL_RANK[b] > LEVEL_RANK[a2] ? b : a2;
   const files = r.files.map((f) => ({ ...f, level: problems.filter((p) => p.path === f.file.path).reduce((l, p) => worse(l, p.severity), f.level) }));
   files.sort((a2, b) => LEVEL_RANK[b.level] - LEVEL_RANK[a2.level]);
@@ -1581,6 +1658,7 @@ function formatMarkdown(report, o2 = {}) {
     ].filter(Boolean).join(" \xB7 "),
     ""
   );
+  if (r.ownRules) out.push(`_${OWN_RULES_TEXT}_`, "");
   const order = reviewOrder(r);
   if (o2.detail) {
     for (const f of order) {
@@ -1590,6 +1668,7 @@ function formatMarkdown(report, o2 = {}) {
         out.push(`- **${x.title}**${x.line ? ` (${where(x)})` : ""}. ${x.why} Check: ${x.check}`);
         if (x.excerpt) out.push(`  \`${x.excerpt.slice(0, 140).replace(/`/g, "'")}\``);
       }
+      for (const m of movesText(r.moves, f.file.path)) out.push(`- ${m}`);
       out.push("");
     }
   } else if (order.length) {
@@ -1608,6 +1687,14 @@ function formatMarkdown(report, o2 = {}) {
     out.push("**Whole pull request**", "");
     for (const x of r.prFindings) out.push(`- **${x.title}.** ${x.why}`);
     out.push("");
+  }
+  if (!o2.detail && r.moves.length) {
+    const lines = (m) => m.end - m.start + 1;
+    const total = r.moves.reduce((n, m) => n + lines(m), 0);
+    out.push(`<details><summary>Moved code (${plural(total, "line")})</summary>`, "", "Already in the project before, so compare instead of reading it as new:", "");
+    for (const m of [...r.moves].sort((a2, b) => lines(b) - lines(a2)).slice(0, 15)) out.push(`- ${plural(lines(m), "line")} from \`${m.from}\` to ${m.from === m.to ? "another place in it" : fileLink(m.to, m.start, o2)}, ${m.edited ? `${m.edited} changed` : "unchanged"}`);
+    if (r.moves.length > 15) out.push(`- +${r.moves.length - 15} more`);
+    out.push("", "</details>", "");
   }
   if (!o2.detail && r.checklist.length) {
     out.push(`<details><summary>Review checklist (${r.checklist.length})</summary>`, "");
@@ -3996,7 +4083,7 @@ function runAnything(f, line, how) {
 
 // src/core/ship/checks.ts
 var RANK = { low: 1, medium: 2, high: 3, critical: 4 };
-var cap = (s, max) => max && RANK[s] > RANK[max] ? max : s;
+var cap2 = (s, max) => max && RANK[s] > RANK[max] ? max : s;
 var down = (s) => s === "critical" ? "high" : s === "high" ? "medium" : "low";
 var code5 = (p) => `\`${p}\``;
 var at7 = (p, line) => `${code5(p)}${line ? ` (line ${line})` : ""}`;
@@ -4033,7 +4120,7 @@ var secrets = {
       const inApp = client && isAppFile(f.path, c.stack);
       let sev = client || publicRepo ? "critical" : "high";
       if (f.test || f.docs) sev = down(sev);
-      sev = cap(sev, kind.max);
+      sev = cap2(sev, kind.max);
       const where2 = publicRepo ? "This repository is public, so anyone can read this key on GitHub right now. Bots scan GitHub for keys within minutes." : inApp ? "This is built into the app you put in the store. Anyone can download it and pull the key out in a few minutes with free tools; making the code unreadable (obfuscation) only slows them down." : client ? "This file is sent to every visitor\u2019s browser. Anyone can open the developer tools, copy the key and use it as you." : "It\u2019s written into the code, so it\u2019s in your git history. Anyone who sees the repo (a teammate, a leak, or everyone if it goes public) can use it.";
       const finding4 = {
         check: "secrets",
