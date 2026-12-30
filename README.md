@@ -608,6 +608,8 @@ A few examples:
 | `pull_request_target` trigger | Runs fork code with access to your secrets |
 | Repeated block of code | Copies drift apart; a common trait of generated code |
 
+Documents such as `README.md` are only checked for secrets and new TODOs, because mentioning something risky isn't doing it.
+
 Every rule is plain data in [`src/core/rules.ts`](src/core/rules.ts). The same diff always gives the same result,
 everywhere: the web app, the Action, the CLI and the MCP server share one engine.
 

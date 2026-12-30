@@ -1,6 +1,6 @@
 import type { Category, Finding, FileDiff, FileReport, Level, Report, Severity } from './types.js';
 import { parseDiff } from './diff.js';
-import { kindOf, language, whitespaceOnly } from './classify.js';
+import { isProse, kindOf, language, whitespaceOnly } from './classify.js';
 import { RULES, type Ctx } from './rules.js';
 import { NO_CONFIG, type LoadedConfig } from './config.js';
 
@@ -107,7 +107,9 @@ export function analyze(diffText: string, config: LoadedConfig = NO_CONFIG): Rep
           }
       }
 
+    const prose = isProse(file.path);
     for (const rule of RULES) {
+      if (prose && !rule.inProse) continue;
       if (rule.scope === 'file') {
         if (rule.test(file, ctx)) {
           findings.push({ rule: rule.id, title: rule.title, why: rule.why, check: rule.check, severity: rule.severity, category: rule.category, path: file.path });

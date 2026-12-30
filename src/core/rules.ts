@@ -18,6 +18,8 @@ interface Base {
   check: string;
   severity: Severity;
   category: Category;
+  /** Also run on documents such as README.md. Off by default: a document that mentions something risky doesn't do it. */
+  inProse?: boolean;
 }
 
 export interface LineRule extends Base {
@@ -56,6 +58,7 @@ export const RULES: Rule[] = [
     title: 'Looks like a secret',
     why: 'A key, token or password written into the code ends up in git history for good.',
     check: 'Remove the secret, rotate it, and load it from the environment or a secret store.',
+    inProse: true,
     test: /(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}|sk-(live|proj|ant)?[-_]?[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\b(api[_-]?key|secret|passw(or)?d|token|auth)\w*\s*[:=]\s*["'][A-Za-z0-9_\-+/=]{12,}["'])/i,
     unless: /(process\.env|os\.environ|getenv|example|placeholder|your[_-]|xxx|<.*>|\$\{|dummy|changeme|test)/i,
   },
@@ -273,7 +276,9 @@ export const RULES: Rule[] = [
     title: '`pull_request_target` trigger',
     why: 'This runs workflows from forks with access to your secrets. A known way to steal them.',
     check: 'Avoid it, or never check out and run the fork’s code in that workflow.',
-    test: /pull_request_target/,
+    // Only a workflow file can switch it on, and not from a comment.
+    test: /^[^#]*\bpull_request_target\b/,
+    where: (c) => /(^|\/)\.(github|gitea|forgejo)\/workflows\/[^/]+\.ya?ml$/i.test(c.path),
   },
   {
     scope: 'file', id: 'env-file', category: 'config', severity: 4,
@@ -349,6 +354,7 @@ export const RULES: Rule[] = [
     title: 'New TODO',
     why: 'Unfinished work shipped as a comment tends to stay unfinished.',
     check: 'Is it fine to merge with this open? Link a ticket if not.',
+    inProse: true,
     test: /\b(TODO|FIXME|HACK|XXX)\b/,
   },
   {

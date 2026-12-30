@@ -185,12 +185,15 @@ var MIGRATION = /(^|\/)(migrations?|migrate|alembic\/versions|db\/migrate|prisma
 var CONFIG_DIR = /(^|\/)(\.github\/workflows|\.circleci|k8s|kubernetes|helm|charts|deploy|infra|terraform)\//i;
 var CONFIG = /(^|\/)(\.gitlab-ci\.yml|Jenkinsfile|azure-pipelines\.yml|bitbucket-pipelines\.yml|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|\.env[^/]*|[^/]+\.tf|[^/]+\.hcl|serverless\.ya?ml|vercel\.json|netlify\.toml|nginx[^/]*\.conf|[^/]*config[^/]*\.(js|ts|json|ya?ml|toml)|settings\.py|application\.(ya?ml|properties)|package\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|tsconfig[^/]*\.json)$/i;
 var DOCS = /\.(md|mdx|rst|txt|adoc)$|(^|\/)(docs?|documentation)\/|(^|\/)(LICENSE|CHANGELOG|AUTHORS|CODEOWNERS)/i;
+var PROSE = /\.(md|markdown|rst|adoc)$/i;
 var ASSET = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff|mp4|mov|webm|mp3|wav|ogg|woff2?|ttf|otf|eot|pdf|zip|gz|jar)$/i;
+var isProse = (path) => PROSE.test(path);
 function kindOf(f) {
   const p = f.path;
   if (LOCKFILES.test(p)) return "lockfile";
   if (GENERATED.test(p)) return "generated";
   if (f.binary || ASSET.test(p)) return "asset";
+  if (isProse(p)) return "docs";
   if (TEST.test(p)) return "test";
   if (MIGRATION.test(p)) return "migration";
   if (CONFIG_DIR.test(p) || CONFIG.test(p)) return "config";
@@ -226,6 +229,7 @@ var RULES = [
     title: "Looks like a secret",
     why: "A key, token or password written into the code ends up in git history for good.",
     check: "Remove the secret, rotate it, and load it from the environment or a secret store.",
+    inProse: true,
     test: /(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}|sk-(live|proj|ant)?[-_]?[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|\b(api[_-]?key|secret|passw(or)?d|token|auth)\w*\s*[:=]\s*["'][A-Za-z0-9_\-+/=]{12,}["'])/i,
     unless: /(process\.env|os\.environ|getenv|example|placeholder|your[_-]|xxx|<.*>|\$\{|dummy|changeme|test)/i
   },
@@ -523,7 +527,9 @@ var RULES = [
     title: "`pull_request_target` trigger",
     why: "This runs workflows from forks with access to your secrets. A known way to steal them.",
     check: "Avoid it, or never check out and run the fork\u2019s code in that workflow.",
-    test: /pull_request_target/
+    // Only a workflow file can switch it on, and not from a comment.
+    test: /^[^#]*\bpull_request_target\b/,
+    where: (c) => /(^|\/)\.(github|gitea|forgejo)\/workflows\/[^/]+\.ya?ml$/i.test(c.path)
   },
   {
     scope: "file",
@@ -621,6 +627,7 @@ var RULES = [
     title: "New TODO",
     why: "Unfinished work shipped as a comment tends to stay unfinished.",
     check: "Is it fine to merge with this open? Link a ticket if not.",
+    inProse: true,
     test: /\b(TODO|FIXME|HACK|XXX)\b/
   },
   {
@@ -941,7 +948,9 @@ function analyze(diffText, config2 = NO_CONFIG) {
             });
           }
       }
+    const prose = isProse(file.path);
     for (const rule of RULES) {
+      if (prose && !rule.inProse) continue;
       if (rule.scope === "file") {
         if (rule.test(file, ctx)) {
           findings.push({ rule: rule.id, title: rule.title, why: rule.why, check: rule.check, severity: rule.severity, category: rule.category, path: file.path });

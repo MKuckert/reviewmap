@@ -30,13 +30,19 @@ const CONFIG_DIR = /(^|\/)(\.github\/workflows|\.circleci|k8s|kubernetes|helm|ch
 const CONFIG =
   /(^|\/)(\.gitlab-ci\.yml|Jenkinsfile|azure-pipelines\.yml|bitbucket-pipelines\.yml|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|\.env[^/]*|[^/]+\.tf|[^/]+\.hcl|serverless\.ya?ml|vercel\.json|netlify\.toml|nginx[^/]*\.conf|[^/]*config[^/]*\.(js|ts|json|ya?ml|toml)|settings\.py|application\.(ya?ml|properties)|package\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|tsconfig[^/]*\.json)$/i;
 const DOCS = /\.(md|mdx|rst|txt|adoc)$|(^|\/)(docs?|documentation)\/|(^|\/)(LICENSE|CHANGELOG|AUTHORS|CODEOWNERS)/i;
+/** Files people read and nothing runs. Not .mdx (it can hold code) or .txt (requirements, CMakeLists), and not code that lives in docs/. */
+const PROSE = /\.(md|markdown|rst|adoc)$/i;
 const ASSET = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff|mp4|mov|webm|mp3|wav|ogg|woff2?|ttf|otf|eot|pdf|zip|gz|jar)$/i;
+
+export const isProse = (path: string) => PROSE.test(path);
 
 export function kindOf(f: FileDiff): FileKind {
   const p = f.path;
   if (LOCKFILES.test(p)) return 'lockfile';
   if (GENERATED.test(p)) return 'generated';
   if (f.binary || ASSET.test(p)) return 'asset';
+  // Before the folder checks: tests/README.md is a document, not a test.
+  if (isProse(p)) return 'docs';
   if (TEST.test(p)) return 'test';
   if (MIGRATION.test(p)) return 'migration';
   if (CONFIG_DIR.test(p) || CONFIG.test(p)) return 'config';

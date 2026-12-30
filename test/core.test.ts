@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseDiff } from '../src/core/diff.js';
 import { analyze, checklistMarkdown } from '../src/core/analyze.js';
 import { kindOf } from '../src/core/classify.js';
+import { loadConfig } from '../src/core/config.js';
 import { SAMPLES } from '../src/samples/index.js';
 
 const sample = (id: string) => SAMPLES.find((s) => s.id === id)!.diff;
@@ -84,6 +85,9 @@ describe('classify', () => {
     ['.github/workflows/ci.yml', 'config'],
     ['Dockerfile', 'config'],
     ['README.md', 'docs'],
+    ['tests/README.md', 'docs'],
+    ['db/migrations/README.md', 'docs'],
+    ['requirements-dev.txt', 'config'],
     ['src/server/app.py', 'code'],
     ['public/logo.png', 'asset'],
   ])('%s → %s', (path, kind) => expect(k(path)).toBe(kind));
@@ -133,6 +137,36 @@ describe('rules on the login sample', () => {
     expect(rulesIn('server/app.py', d)).toContain('cors-wide-open');
     expect(rulesIn('server/views/profile.py', d)).toContain('raw-html');
     expect(rulesIn('.github/workflows/deploy.yml', d)).toEqual(expect.arrayContaining(['ci-workflow', 'pull-request-target']));
+  });
+});
+
+describe('documents that mention risky things', () => {
+  const added = (path: string, ...lines: string[]) =>
+    `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+  const risky = ['We never use `pull_request_target`.', 'Never set rejectUnauthorized: false.', 'DROP TABLE users;', 'docker run --privileged app', 'it.skip("later")'];
+
+  it.each(['README.md', 'docs/ci.md', 'tests/README.md', 'db/migrations/README.md', '.github/workflows/README.md', 'charts/README.md', 'guide.rst'])('does not flag %s', (path) => {
+    const f = analyze(added(path, ...risky)).files[0]!;
+    expect(f.findings).toEqual([]);
+    expect(f.level).toBe('low');
+  });
+  it('still finds a secret in a document', () => {
+    const key = 'AKIA' + 'Q7RM2KDPW4ZB9TNX'; // built here so no key-shaped text is in the repo
+    expect(rulesIn('README.md', added('README.md', `aws_key = ${key}`))).toContain('secret-in-code');
+  });
+  it.each(['docs/server.js', 'docs/page.mdx'])('still checks code in the docs folder: %s', (path) => {
+    expect(rulesIn(path, added(path, ...risky))).toEqual(expect.arrayContaining(['tls-disabled', 'destructive-sql']));
+  });
+  it('flags pull_request_target only where a workflow uses it', () => {
+    const wf = '.github/workflows/ci.yml';
+    expect(rulesIn(wf, added(wf, 'on:', '  pull_request_target:'))).toContain('pull-request-target');
+    expect(rulesIn(wf, added(wf, 'on: [push, pull_request_target] # needs labels'))).toContain('pull-request-target');
+    expect(rulesIn(wf, added(wf, '# not pull_request_target: it exposes secrets', 'on: pull_request'))).not.toContain('pull-request-target');
+    expect(rulesIn('src/a.ts', added('src/a.ts', "const name = 'pull_request_target';"))).toEqual([]);
+  });
+  it('still follows a team’s own watch list', () => {
+    const config = loadConfig('{"watch":{"docs/**":"high"}}');
+    expect(analyze(added('docs/policy.md', 'Text'), config).files[0]!.level).toBe('high');
   });
 });
 
